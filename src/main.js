@@ -3,10 +3,10 @@ const { version } = require('../package.json');
 const fs = require('node:fs/promises');
 const path = require('node:path');
 const { spawn } = require('node:child_process');
-const { pathToFileURL } = require('node:url');
+const { registerPreviewFiles } = require('./preview-files');
 const { createHash } = require('node:crypto');
 const { groupAssets } = require('./asset-groups');
-const { scanDirectory, findSkeletonAssetPair, detectSpineFileCompatibility } = require('./project-assets');
+const { scanDirectory, findSkeletonAssetPair } = require('./project-assets');
 const {createImportService} = require('./import-service');
 const {isAppPage} = require('./app-page');
 // Multi-size .ico on Windows keeps the title bar and taskbar sharp; PNG elsewhere.
@@ -15,10 +15,12 @@ const {randomUUID} = require('node:crypto');
 const {createAppendListStore}=require('./append-list-store');
 const {createWindowStateStore}=require('./window-state');
 const {registerDatabaseBackup}=require('./database-backup-ipc');
+const {createCleanupMenuAction}=require('./import-cleanup-menu');
+let cleanup;
 let importWindow, importService, appendList, windowState, databaseBackup, pendingAppendSource=null;
 
 function openImportWindow(source) {
-  if(databaseBackup?.isBusy())return;
+  if(databaseBackup?.isBusy() || cleanup?.isBusy())return;
   if(typeof source==='string')pendingAppendSource=source;
   if(importWindow && !importWindow.isDestroyed()) { importWindow.focus();if(pendingAppendSource)importWindow.webContents.send('import-append-source-ready');return; }
   importWindow = new BrowserWindow({title:'Animation Import — Spine Browser',icon:APP_ICON,
@@ -43,7 +45,11 @@ function createMenu() {
   const menu = Menu.buildFromTemplate([
     ...(process.platform === 'darwin' ? [{ role: 'appMenu' }] : []),
     { role: 'fileMenu' },
-    { label:'Import', submenu:[{label:'Import animation…',click:openImportWindow}] },
+    { label:'Import', submenu:[
+      {label:'Import animation…',click:openImportWindow},
+      {type:'separator'},
+      {label:'Clear obsolete import sessions…',click:cleanup.run}
+    ] },
     { role: 'editMenu' },
     { role: 'viewMenu' },
     { role: 'windowMenu' },
@@ -77,13 +83,18 @@ async function openInSpine(filePath) {
 app.whenReady().then(() => {
   windowState=createWindowStateStore(path.join(app.getPath('userData'),'window-state.json'));
   appendList=createAppendListStore(path.join(app.getPath('userData'),'append-list.json'));
-  databaseBackup=registerDatabaseBackup({ipcMain,dialog,BrowserWindow,appendList,userData:app.getPath('userData'),appVersion:version,
-    isImportOpen:()=>!!importWindow&&!importWindow.isDestroyed()});
-  importService=createImportService({root:path.join(app.getPath('userData'),'import-workspace',randomUUID()),onProgress:message=>{
+  const userData=app.getPath('userData'), activeSession=path.join(userData,'import-workspace',randomUUID());
+  const isImportOpen=()=>!!importWindow&&!importWindow.isDestroyed();
+  databaseBackup=registerDatabaseBackup({ipcMain,dialog,BrowserWindow,appendList,userData,appVersion:version,
+    isImportOpen,isCleaning:()=>cleanup?.isBusy()});
+  importService=createImportService({root:activeSession,onProgress:message=>{
     if(importWindow&&!importWindow.isDestroyed())importWindow.webContents.send('import-progress',message);
   }});
+  cleanup=createCleanupMenuAction({userData,activeSession,appendList,importService,isImportOpen,
+    databaseBackup,dialog,shell,BrowserWindow});
   ipcMain.handle('append-list-get',()=>appendList.list());
   ipcMain.handle('append-list-set',async(_event,file,enabled)=>{
+    if(cleanup.isBusy())throw Error('Wait for import session cleanup to finish.');
     if(databaseBackup.isBusy())throw Error('Wait for the library backup operation to finish.');
     const records=await appendList.set(file,enabled===true);
     for(const window of BrowserWindow.getAllWindows())if(!window.isDestroyed())window.webContents.send('append-list-changed');
@@ -149,19 +160,7 @@ app.whenReady().then(() => {
     return thumbnail.toDataURL();
   });
   ipcMain.handle('resolve-spine-assets', (_, filePath) => findSkeletonAssetPair(filePath));
-  ipcMain.handle('detect-spine-version', (_, filePath) => detectSpineFileCompatibility(filePath));
-  ipcMain.handle('file-url-for-path', (_, filePath) => pathToFileURL(filePath).href);
-  ipcMain.handle('read-text-file', async (_, filePath) => (await fs.readFile(filePath, 'utf8')).replace(/^\uFEFF/, ''));
-  ipcMain.handle('read-data-uri', async (_, filePath) => {
-    let buffer = await fs.readFile(filePath);
-    // Players parse JSON from these data URIs; normalize a UTF-8 BOM in memory only.
-    if ((['.json', '.atlas'].includes(path.extname(filePath).toLowerCase()) || /\.atlas\.txt$/i.test(filePath))
-      && buffer[0] === 0xef && buffer[1] === 0xbb && buffer[2] === 0xbf) buffer = buffer.subarray(3);
-    const mime = /\.atlas\.txt$/i.test(filePath) ? 'text/plain' : { '.json': 'application/json', '.atlas': 'text/plain', '.png': 'image/png',
-      '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.gif': 'image/gif', '.webp': 'image/webp' }[path.extname(filePath).toLowerCase()] || 'application/octet-stream';
-    return `data:${mime};base64,${buffer.toString('base64')}`;
-  });
-  ipcMain.handle('resolve-relative-resource', (_, baseFilePath, relativeName) => path.resolve(path.dirname(baseFilePath), relativeName));
+  registerPreviewFiles(ipcMain);
   ipcMain.handle('open-file-in-explorer', async (_, filePath) => {
     try { await fs.access(filePath); shell.showItemInFolder(filePath); return true; }
     catch (error) { console.error(error); return false; }

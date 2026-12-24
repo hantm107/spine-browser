@@ -50,9 +50,10 @@ const missingFile = make('missing', modern, 'absent.PNG\nsize: 1,1\nformat: RGBA
 const brokenFile = make('broken-runtime', { ...modern, slots: [{ name: 'bad', bone: 'absent' }] });
 const rawFile = path.join(fixtures, 'raw.spine');
 fs.writeFileSync(rawFile, 'raw editor project');
-const spacedAtlas = fs.readFileSync(path.join(root, 'tests/fixtures/3.6/spineboy-pro.atlas'), 'utf8').replace('spineboy.png', 'Scene image.PNG');
-const spacedFile = make('spaced', modern, spacedAtlas);
-fs.copyFileSync(path.join(root, 'tests/fixtures/3.6/spineboy.png'), path.join(path.dirname(spacedFile), 'Scene image.PNG'));
+const pageName = 'Scene image #50% ánh.PNG';
+const spacedAtlas = fs.readFileSync(path.join(root, 'tests/fixtures/3.6/spineboy-pro.atlas'), 'utf8').replace('spineboy.png', pageName);
+const spacedFile = make('spaced', { ...modern, animations: { 'Đứng yên': {} } }, spacedAtlas);
+fs.copyFileSync(path.join(root, 'tests/fixtures/3.6/spineboy.png'), path.join(path.dirname(spacedFile), pageName));
 const upperFile = make('upper', modern);
 fs.renameSync(upperFile, upperFile.replace('.json', '.JSON'));
 const sample = path.join(fixtures,'sample','001.spine');
@@ -127,6 +128,11 @@ async function run() {
         await evaluate('chooseFolder()');
       } else await evaluate(`selectProject(${project(path.join(source, 'spineboy-pro.skel'))})`);
       await until("!!activePlayer?.skeleton && (()=>{const track=activePlayer.animationState.getCurrent?.(0)||activePlayer.animationState.getTrack?.(0);return (track?.trackTime??track?.time)>0.1})()");
+      if (extension === 'skel' && ['3.8','4.2'].includes(series)) {
+        await require('./preview-loop.cjs')(evaluate);
+        checks.push({name:series+' suspends idle rendering, redraws on step and resize, and resumes after hiding'});
+        console.log('PASS', checks.at(-1).name);
+      }
       await check(`${series} ${extension} plays with isolated matching runtime`, `({version:activePlayer.skeleton.data.version,animation:(activePlayer.animationState.getCurrent?.(0)||activePlayer.animationState.getTrack?.(0)).animation.name,paused:activePlayer.paused,message:previewText.textContent,namespaceStable:window.spine===window.SpineRuntimeLoader.atlasRuntime,count:playerHost.children.length})`, r=>{assert.ok(r.version.startsWith(series));assert.equal(r.animation,['3.3','3.4'].includes(series)?'run':'idle');assert.equal(r.paused,false);assert.equal(r.namespaceStable,true);assert.equal(r.count,1);});
       if (extension === 'json') {
         await check(series+' animation buttons and frame stepping', `(()=>{const buttons=[...document.querySelectorAll('.animation-buttons button')];const chosen=buttons[buttons.length-1];chosen.click();document.getElementById('restartBtn').click();document.getElementById('nextFrameBtn').click();const entry=activePlayer.animationState.getCurrent?.(0)||activePlayer.animationState.getTrack?.(0);return {name:entry.animation.name,button:chosen.textContent,time:playbackControls.currentTime(),paused:activePlayer.paused,finite:activePlayer.skeleton.bones.every(b=>Number.isFinite(b.worldX))};})()`, r=>{assert.equal(r.name,r.button);assert.ok(r.time>0);assert.equal(r.paused,true);assert.equal(r.finite,true);});
@@ -208,6 +214,12 @@ async function run() {
   await evaluate(`selectProject(${project(spacedFile)})`);
   await until('!!activePlayer?.skeleton');
   await check('atlas pages allow spaces and uppercase extensions', `({loaded:!!activePlayer?.skeleton,error:activePlayer?.error})`, r => { assert.ok(r.loaded); assert.equal(r.error, false); });
+  await check('Unicode clips and escaped local page URLs reach the player intact',
+    '({clip:activePlayer.animationState.getTrack(0).animation.name,urls:Object.values(activePlayer.config.downloader.rawDataUris)})',
+    r => {
+      assert.equal(r.clip, 'Đứng yên');
+      assert.ok(r.urls.length && r.urls.every(url => url.startsWith('file:') && decodeURIComponent(new URL(url).pathname).endsWith('/' + pageName)));
+    });
   await evaluate(`selectProject(${project(upperFile.replace('.json', '.JSON'))})`);
   await until('!!activePlayer?.skeleton');
   await check('uppercase JSON extensions play', `activePlayer.animationState.getTrack(0).animation.name`, r => assert.equal(r, 'Idle'));

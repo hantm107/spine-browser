@@ -23,12 +23,7 @@ class LegacySpinePlayer {
     if (!s?.SkeletonJson || (!s?.SkeletonBinary && !older)) throw new Error(`The Spine ${this.options.series} runtime could not be loaded.`);
     const images = new Map();
     await Promise.all(Object.entries(this.options.textures).map(async ([name, uri]) => {
-      const image = new Image();
-      await new Promise((resolve, reject) => {
-        image.onload = resolve;
-        image.onerror = () => reject(new Error(`Could not decode atlas image: ${name}`));
-        image.src = uri;
-      });
+      const image = await window.SpinePreviewCache.image(uri, name);
       images.set(name, image);
     }));
     if (this.disposed) return;
@@ -42,6 +37,7 @@ class LegacySpinePlayer {
     this.atlas = new s.TextureAtlas(legacyAtlasText, name => {
       const image = images.get(name);
       if (!image) throw new Error(`Missing atlas image: ${name}`);
+      this.options.prepareImage(image);
       const texture = new s.webgl.GLTexture(older ? this.context.gl : this.context, image);
       this.textures.push(texture);
       return texture;
@@ -49,18 +45,19 @@ class LegacySpinePlayer {
     const loader = new (s.AtlasAttachmentLoader || s.TextureAtlasAttachmentLoader)(this.atlas);
     let data;
     if (older) {
-      const json = this.options.isJson ? this.options.json : window.OldSpineDecoder.decode(
-        Uint8Array.from(atob(this.options.skeletonDataURI.split(',')[1]), c => c.charCodeAt(0)), this.options.series);
+      const json = this.options.isJson ? this.options.json
+        : window.OldSpineDecoder.decode(this.options.bytes, this.options.series);
       data = new s.SkeletonJson(loader).readSkeletonData(!v2 && Number(this.options.series) <= 3.2 ? window.OldSpineDecoder.normalize32(json) : json);
     } else if (this.options.series === '3.5' && !this.options.isJson) {
-      data = new s.SkeletonJson(loader).readSkeletonData(window.OldSpineDecoder.decode(Uint8Array.from(atob(this.options.skeletonDataURI.split(',')[1]), c=>c.charCodeAt(0)), '3.5'));
+      data = new s.SkeletonJson(loader).readSkeletonData(window.OldSpineDecoder.decode(this.options.bytes, '3.5'));
     } else if (this.options.isJson) {
       data = new s.SkeletonJson(loader).readSkeletonData(this.options.json);
     } else {
-      const base64 = this.options.skeletonDataURI.split(',')[1];
-      const bytes = Uint8Array.from(atob(base64), c => c.charCodeAt(0));
+      const bytes = this.options.bytes;
       data = new s.SkeletonBinary(loader).readSkeletonData(this.options.series === '3.8' ? bytes : bytes.buffer);
     }
+    // The runtime owns the decoded skeleton now.
+    this.options.json = this.options.bytes = this.options.atlasText = null;
     this.skeleton = new s.Skeleton(data);
     if (data.defaultSkin) this.skeleton.setSkin(data.defaultSkin);
     const stateData = new s.AnimationStateData(data);
@@ -71,6 +68,7 @@ class LegacySpinePlayer {
     if (name) this.setAnimation(name);
     else this.fit();
     this.lastTime = performance.now();
+    window.installPreviewLoop(this);
     this.drawFrame();
     this.options.success?.(this, name);
   }
@@ -96,6 +94,7 @@ class LegacySpinePlayer {
         this.skeleton.setSkinByName(name);
         this.skeleton.setSlotsToSetupPose();
         this.fit();
+        this.requestPreviewFrame();
       });
     }
     this.dom.append(controls);
@@ -108,10 +107,18 @@ class LegacySpinePlayer {
   }
 
   fit() {
+    const animation = this.animationState.getCurrent(0)?.animation;
+    this.bounds = window.SpinePreviewCache.bounds(this, animation, 'legacy', () => this.measureBounds(animation));
+    this.skeleton.setToSetupPose();
+    if (animation) { this.animationState.clearTracks(); this.animationState.setAnimation(0, animation.name, true); }
+    this.animationState.apply(this.skeleton);
+    this.skeleton.updateWorldTransform();
+  }
+
+  measureBounds(animation) {
     const s = this.options.runtime;
     const offset = new s.Vector2(), size = new s.Vector2();
     let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
-    const animation = this.animationState.getCurrent(0)?.animation;
     const samples = animation ? 60 : 1;
     this.skeleton.setToSetupPose();
     for (let i = 0; i < samples; i++) {
@@ -127,12 +134,8 @@ class LegacySpinePlayer {
         maxX = Math.max(maxX, offset.x + size.x); maxY = Math.max(maxY, offset.y + size.y);
       }
     }
-    this.bounds = Number.isFinite(minX) ? { x: (minX + maxX) / 2, y: (minY + maxY) / 2,
+    return Number.isFinite(minX) ? { x: (minX + maxX) / 2, y: (minY + maxY) / 2,
       width: Math.max(maxX - minX, 1) * 1.2, height: Math.max(maxY - minY, 1) * 1.2 } : { x: 0, y: 0, width: 200, height: 200 };
-    this.skeleton.setToSetupPose();
-    if (animation) { this.animationState.clearTracks(); this.animationState.setAnimation(0, animation.name, true); }
-    this.animationState.apply(this.skeleton);
-    this.skeleton.updateWorldTransform();
   }
 
   drawFrame() {
@@ -161,7 +164,6 @@ class LegacySpinePlayer {
       this.sceneRenderer.begin();
       this.sceneRenderer.drawSkeleton(this.skeleton, this.options.premultipliedAlpha);
       this.sceneRenderer.end();
-      this.frameId = requestAnimationFrame(() => this.drawFrame());
     } catch (error) {
       this.options.error?.(this, error.message);
       this.dispose();
@@ -171,7 +173,6 @@ class LegacySpinePlayer {
   dispose() {
     if (this.disposed) return;
     this.disposed = true;
-    cancelAnimationFrame(this.frameId);
     this.sceneRenderer?.dispose();
     for (const texture of this.textures) texture.dispose();
     // Release the context rather than accumulating a context on every selection.

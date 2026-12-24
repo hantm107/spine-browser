@@ -2,6 +2,7 @@ const fs = require('node:fs/promises');
 const path = require('node:path');
 const runtimeVersion = require('@esotericsoftware/spine-player/package.json').version;
 const runtimeCatalog = require('./runtime-catalog');
+const { readMetadata } = require('./skeleton-metadata');
 
 function versionSeries(version) {
   if (typeof version !== 'string') return null;
@@ -19,24 +20,75 @@ function binaryHeaderVersion(bytes) {
   offset=8;try{const value=string();return /^4\./.test(value)&&valid(value)?value:null;}catch{return null;}
 }
 
-async function readSkeletonJson(filePath) {
-  return JSON.parse((await fs.readFile(filePath, 'utf8')).replace(/^\uFEFF/, ''));
+// Keep filenames and classification only. Skeletons and texture data can be large.
+const directories = new Map();
+const MAX_DIRECTORIES = 1024;
+const stem = file => path.basename(file, path.extname(file)).toLowerCase();
+
+async function directoryStamp(dir) {
+  const stat = await fs.stat(dir, { bigint: true });
+  // A create and a delete can land on the same Windows filesystem tick.
+  // Recheck listings captured during the timestamp's resolution window,
+  // even if the next lookup happens much later (FAT can round to 2 s).
+  return { key: [stat.ino, stat.mtimeNs, stat.ctimeNs].join(':'),
+    stable: Date.now() - Number(stat.mtimeMs) > 2000 };
 }
 
-async function isSkeletonJson(filePath) {
-  try {
-    const data = await readSkeletonJson(filePath);
-    return Array.isArray(data?.bones) && (typeof data?.skeleton?.spine === 'string' || isUnversionedLegacyJson(data));
-  } catch (error) {
-    if (error instanceof SyntaxError) return false;
-    throw error;
+function indexDirectory(dir, entries, stamp) {
+  const index = { stamp, exports: new Map(), atlases: new Map(), metadata: new Map() };
+  const atlases = [];
+  for (const entry of entries) {
+    if (!entry.isFile()) continue;
+    const name = entry.name;
+    if (/\.atlas(?:\.txt)?$/i.test(name)) atlases.push(name);
+    const ext = path.extname(name).toLowerCase();
+    if (ext !== '.json' && ext !== '.skel') continue;
+    const key = stem(name);
+    if (!index.exports.has(key)) index.exports.set(key, {});
+    index.exports.get(key)[ext] ??= name;
   }
+  // Unity uses .atlas.txt; prefer an ordinary atlas when both forms exist.
+  atlases.sort((a, b) => Number(/\.txt$/i.test(a)) - Number(/\.txt$/i.test(b)) || a.localeCompare(b));
+  for (const name of atlases) {
+    const key = name.replace(/\.atlas(?:\.txt)?$/i, '').toLowerCase();
+    if (!index.atlases.has(key)) index.atlases.set(key, name);
+  }
+  directories.delete(dir);
+  directories.set(dir, index);
+  if (directories.size > MAX_DIRECTORIES) directories.delete(directories.keys().next().value);
+  return index;
+}
+
+async function lookupDirectory(dir) {
+  const stamp = await directoryStamp(dir);
+  const cached = directories.get(dir);
+  if (cached?.stamp.key === stamp.key && cached.stamp.stable) {
+    directories.delete(dir);
+    directories.set(dir, cached);
+    return cached;
+  }
+  const index = indexDirectory(dir, await fs.readdir(dir, { withFileTypes: true }), stamp);
+  // Retain the scan's JSON classifications. Each is independently checked
+  // against its own file metadata before use.
+  if (cached?.stamp.key === stamp.key) index.metadata = cached.metadata;
+  return index;
+}
+
+async function jsonMetadata(filePath, index, stats, text) {
+  // Editing a file in place need not change the parent directory timestamp.
+  const name = path.basename(filePath);
+  const cached = index?.metadata.get(name);
+  if (index) stats ??= await fs.stat(filePath);
+  const stamp = stats && [stats.ino, stats.size, stats.mtimeMs, stats.ctimeMs].join(':');
+  if (cached && cached.stamp === stamp) return cached;
+  const info = { stamp, ...await readMetadata(filePath, stats?.size, text) };
+  index?.metadata.set(name, info);
+  return info;
 }
 
 async function readSpineVersionFromFile(filePath) {
   if (path.extname(filePath).toLowerCase() === '.json') {
-    const data = await readSkeletonJson(filePath);
-    return data.skeleton?.spine || null;
+    return (await jsonMetadata(filePath, directories.get(path.dirname(filePath)))).fileVersion;
   }
   if (path.extname(filePath).toLowerCase() !== '.skel') return null;
   const handle = await fs.open(filePath, 'r');
@@ -47,16 +99,10 @@ async function readSpineVersionFromFile(filePath) {
   } finally { await handle.close(); }
 }
 
-function isUnversionedLegacyJson(data) {
-  return !data?.skeleton?.spine && Array.isArray(data?.bones) && data.bones.length > 0
-    && data.bones.every(b => typeof b.name === 'string') && Array.isArray(data.slots)
-    && data.skins && !Array.isArray(data.skins) && typeof data.skins === 'object'
-    && data.animations && typeof data.animations === 'object';
-}
-
-async function detectSpineFileCompatibility(filePath) {
-  const fileVersion = filePath ? await readSpineVersionFromFile(filePath) : null;
-  const inferredLegacy = !fileVersion && /\.json$/i.test(filePath || '') && isUnversionedLegacyJson(await readSkeletonJson(filePath));
+async function detectSpineFileCompatibility(filePath, jsonText) {
+  const { fileVersion, inferredLegacy } = /\.json$/i.test(filePath || '')
+    ? await jsonMetadata(filePath, directories.get(path.dirname(filePath)), undefined, jsonText)
+    : { fileVersion: filePath ? await readSpineVersionFromFile(filePath) : null, inferredLegacy: false };
   const series = inferredLegacy ? '2.1' : versionSeries(fileVersion);
   const descriptor = runtimeCatalog[series];
   return { fileVersion, series, runtimeVersion: descriptor?.runtime === 'modern' ? runtimeVersion : descriptor?.version || null,
@@ -67,9 +113,13 @@ async function detectSpineFileCompatibility(filePath) {
 async function scanDirectory(folderPath) {
   const projects = [], warnings = [];
   async function walk(dir, isRoot = false) {
-    let entries;
-    try { entries = await fs.readdir(dir, { withFileTypes: true }); }
-    catch (error) {
+    let entries, index;
+    try {
+      // Explicit rescans always rebuild the index, even on coarse timestamp filesystems.
+      const stamp = await directoryStamp(dir);
+      entries = await fs.readdir(dir, { withFileTypes: true });
+      index = indexDirectory(dir, entries, stamp);
+    } catch (error) {
       if (isRoot) throw error;
       warnings.push({ path: dir, message: error.message });
       return;
@@ -84,14 +134,16 @@ async function scanDirectory(folderPath) {
       const ext = path.extname(entry.name).toLowerCase();
       if (!['.spine', '.skel', '.json'].includes(ext)) continue;
       try {
-        if (ext === '.json' && !await isSkeletonJson(fullPath)) continue;
         const stats = await fs.stat(fullPath);
+        if (ext === '.json' && !(await jsonMetadata(fullPath, index, stats)).isSkeleton) continue;
         const relativePath = path.relative(folderPath, fullPath).replace(/\\/g, '/');
         const folder = path.posix.dirname(relativePath);
         projects.push({ id: fullPath, fullPath, name: path.basename(entry.name, path.extname(entry.name)),
           fileName: entry.name, relativePath, folder: folder === '.' ? '(root)' : folder,
           size: stats.size, modified: stats.mtimeMs, isDirectSpineFile: ext === '.spine' });
-      } catch (error) { warnings.push({ path: fullPath, message: error.message }); }
+      } catch (error) {
+        if (!(error instanceof SyntaxError)) warnings.push({ path: fullPath, message: error.message });
+      }
     }
   }
   await walk(folderPath, true);
@@ -101,40 +153,56 @@ async function scanDirectory(folderPath) {
 
 async function findSkeletonAssetPair(filePath) {
   const dir = path.dirname(filePath), ext = path.extname(filePath).toLowerCase();
-  const stem = file => path.basename(file, path.extname(file)).toLowerCase();
-  const entries = (await fs.readdir(dir, { withFileTypes: true })).filter(e => e.isFile()).map(e => e.name);
-  const atlasStem = file => file.replace(/\.atlas(?:\.txt)?$/i, '').toLowerCase();
-  // Unity uses .atlas.txt; prefer the ordinary atlas when both forms exist.
-  const atlases = entries.filter(f => /\.atlas(?:\.txt)?$/i.test(f))
-    .sort((a, b) => Number(/\.txt$/i.test(a)) - Number(/\.txt$/i.test(b)) || a.localeCompare(b));
-  const exports = [];
-  for (const file of entries) {
-    const extension = path.extname(file).toLowerCase();
-    if (extension === '.skel' || (extension === '.json' && await isSkeletonJson(path.join(dir, file)).catch(() => false))) exports.push(file);
-  }
-  // JSON and binary exports with the same stem represent one skeleton choice.
-  const singleExport = new Set(exports.map(stem)).size === 1;
-  const preferredExport = files => files.find(f => path.extname(f).toLowerCase() === '.skel') || files[0];
-  const atlasFor = skeleton => atlases.find(f => atlasStem(f) === stem(skeleton))
-    || (singleExport && new Set(atlases.map(atlasStem)).size === 1 ? atlases[0] : null);
-  let skeleton = null;
-  if (ext === '.skel' || ext === '.json') skeleton = exports.find(f => f.toLowerCase() === path.basename(filePath).toLowerCase());
-  else if (ext === '.spine') {
-    const matching = exports.filter(f => stem(f) === stem(filePath));
-    skeleton = preferredExport(matching);
-    // Numbered editor projects can have one descriptively named skeleton in both formats.
-    if (!skeleton && singleExport) skeleton = preferredExport(exports);
-  }
-  let fallbackReason;
-  if(skeleton&&/\.skel$/i.test(skeleton)){
-    const binary=await detectSpineFileCompatibility(path.join(dir,skeleton));
-    const json=exports.find(file=>/\.json$/i.test(file)&&stem(file)===stem(skeleton));
-    if(binary.mismatch&&json&&!(await detectSpineFileCompatibility(path.join(dir,json))).mismatch){fallbackReason=`Previewing ${json}; ${skeleton} has an unsupported or unknown binary version.`;skeleton=json;}
-  }
-  const atlas = skeleton && atlasFor(skeleton);
-  if (!skeleton || !atlas) return { skeletonPath: null, atlasPath: null,
+  const index = await lookupDirectory(dir);
+  const missing = { skeletonPath: null, atlasPath: null,
     reason: 'No unambiguous matching .skel/.json and .atlas or .atlas.txt pair was found in this folder.' };
-  return { skeletonPath: path.join(dir, skeleton), atlasPath: path.join(dir, atlas),...(fallbackReason?{fallbackReason}:{}) };
+  if (!index.atlases.size) return missing;
+
+  async function validJson(files) {
+    const name = files?.['.json'];
+    if (!name) return null;
+    const info = await jsonMetadata(path.join(dir, name), index).catch(() => null);
+    return info?.isSkeleton ? name : null;
+  }
+  const preferred = files => files?.['.skel'] || validJson(files);
+  const exact = index.exports.get(stem(filePath));
+  let skeleton;
+  if (ext === '.spine') skeleton = await preferred(exact);
+  else if (ext === '.json') skeleton = await validJson(exact);
+  else if (ext === '.skel') skeleton = exact?.['.skel'];
+  if (!skeleton && ext !== '.spine') return missing;
+
+  let atlas = skeleton && index.atlases.get(stem(skeleton));
+  if (!atlas) {
+    // Only numbered projects and differently named atlases need a uniqueness
+    // check. A JSON and a binary with the same stem count as one export.
+    if (skeleton && index.atlases.size !== 1) return missing;
+    let sole;
+    for (const files of index.exports.values()) {
+      const candidate = await preferred(files);
+      if (!candidate) continue;
+      if (sole) return missing;
+      sole = candidate;
+    }
+    skeleton ||= sole;
+    if (!skeleton) return missing;
+    atlas = index.atlases.get(stem(skeleton));
+    if (!atlas && index.atlases.size === 1) atlas = index.atlases.values().next().value;
+    if (!atlas) return missing;
+  }
+
+  let fallbackReason;
+  if (/\.skel$/i.test(skeleton) && index.exports.get(stem(skeleton))?.['.json']) {
+    const binary = await detectSpineFileCompatibility(path.join(dir, skeleton));
+    if (binary.mismatch) {
+      const json = await validJson(index.exports.get(stem(skeleton)));
+      if (json && !(await detectSpineFileCompatibility(path.join(dir, json))).mismatch) {
+        fallbackReason = `Previewing ${json}; ${skeleton} has an unsupported or unknown binary version.`;
+        skeleton = json;
+      }
+    }
+  }
+  return { skeletonPath: path.join(dir, skeleton), atlasPath: path.join(dir, atlas), ...(fallbackReason ? { fallbackReason } : {}) };
 }
 
 module.exports = { versionSeries, binaryHeaderVersion,readSpineVersionFromFile, detectSpineFileCompatibility, scanDirectory, findSkeletonAssetPair };

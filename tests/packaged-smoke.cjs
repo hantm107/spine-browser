@@ -34,6 +34,15 @@ async function run(){
   await send('Emulation.setFocusEmulationEnabled',{enabled:true});
   for(let i=0;i<100;i++){if(await evaluate('typeof selectProject === "function"'))break;await wait(100);}
   assert.equal(await evaluate('typeof selectProject'),'function');checks.push('Packaged UI and preload load');
+  const largeFolder=path.join(scratch,'large-exports');
+  fs.mkdirSync(largeFolder);
+  const padding=' '.repeat(1024*1024);
+  fs.writeFileSync(path.join(largeFolder,'large.json'),padding+'{"skeleton":{"spine":"4.2.43"},"bones":[]}');
+  fs.writeFileSync(path.join(largeFolder,'invalid.json'),padding+'{');
+  const scan=await evaluate('window.spineApi.scanLibrary('+JSON.stringify(largeFolder)+')');
+  assert.deepEqual(scan.warnings,[]);
+  assert.deepEqual(scan.projects.map(project=>project.fileName),['large.json']);
+  checks.push('Packaged metadata worker scans large JSON and skips invalid files');
   const categoryState=await evaluate(`(()=>{for(let i=0;i<12;i++)createCategory('Release check '+i);return {count:workspace.categories.length,colors:new Set(workspace.categories.map(c=>c.color)).size};})()`);
   assert.equal(categoryState.count,12);assert.equal(categoryState.colors,12);
   checks.push('Packaged category modules create more than eight uniquely colored categories');
@@ -57,6 +66,8 @@ async function run(){
   assert.equal(await evaluate('activePlayer.paused=false;playerHost.querySelector("canvas").click();activePlayer.paused'),true);
   assert.equal(await evaluate('playerHost.querySelector("canvas").click();activePlayer.paused'),false);
   checks.push('Packaged preview canvas toggles pause and resume');
+  await require('./preview-loop.cjs')(evaluate);
+  checks.push('Packaged player suspends idle drawing and wakes on interaction');
   await evaluate(`(async()=>{const file=selectedProject;allProjects=Array.from({length:4},(_,i)=>({...file,id:'packaged-navigation-'+i}));await selectProject(allProjects[0]);projectList.focus();for(let i=0;i<2;i++)projectList.dispatchEvent(new KeyboardEvent('keydown',{key:'ArrowRight',bubbles:true,cancelable:true}));})()`);
   const navigationState=await evaluate('({selected:selectedProject.id,highlight:projectList.querySelector(".selected").dataset.id})');
   assert.equal(navigationState.selected,'packaged-navigation-0');assert.equal(navigationState.highlight,'packaged-navigation-2');

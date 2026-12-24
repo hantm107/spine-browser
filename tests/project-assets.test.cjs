@@ -4,6 +4,9 @@ const fs = require('node:fs/promises');
 const path = require('node:path');
 const os = require('node:os');
 const assets = require('../src/project-assets');
+const { readPreviewFiles, textureUrls } = require('../src/preview-files');
+const { createPreviewCache } = require('../src/preview-cache');
+const { fileURLToPath } = require('node:url');
 const {groupAssets}=require('../src/asset-groups');
 const categories=require('../src/category-store');
 test('categories support hundreds of distinct RGB colors and validate names',()=>{
@@ -123,6 +126,240 @@ test('scans JSON skeletons, ignores application JSON and reports root folders co
   const result = await assets.scanDirectory(dir);
   assert.deepEqual(result.projects.map(p => p.fileName).sort(), ['VALID.JSON', 'raw.spine'].sort());
   assert.ok(result.projects.every(p => p.folder === '(root)'));
+});
+
+test('scan seeds matching and runtime detection without rereading unchanged JSON or listing the folder again', async t => {
+  const dir = await fixture(t, {
+    'Hero.JSON': '\uFEFF' + json('3.8-from-4.0.12'), 'hero.ATLAS.TXT': '', 'Hero.spine': '',
+    'other.json': json(), 'other.atlas': '', 'settings.json': '{}'
+  });
+  // A settled directory is eligible to reuse its listing immediately.
+  await fs.utimes(dir, 1700000000, 1700000000);
+  const read = t.mock.method(fs, 'readFile');
+  const list = t.mock.method(fs, 'readdir');
+  const { projects } = await assets.scanDirectory(dir);
+  assert.equal(projects.length, 3);
+  assert.equal(read.mock.callCount(), 3);
+  for (const name of ['Hero.spine', 'other.json', 'Hero.JSON']) {
+    const pair = await assets.findSkeletonAssetPair(path.join(dir, name));
+    const version = await assets.detectSpineFileCompatibility(pair.skeletonPath);
+    assert.equal(version.series, name === 'other.json' ? '4.3' : '3.8');
+  }
+  assert.equal(read.mock.callCount(), 3);
+  assert.equal(list.mock.callCount(), 1);
+  await assets.scanDirectory(dir);
+  assert.equal(read.mock.callCount(), 6, 'explicit rescans refresh metadata');
+  assert.equal(list.mock.callCount(), 2);
+});
+
+test('overlapping scans classify large exports off the main thread and reuse their metadata', async t => {
+  const pad = ' '.repeat(1024 * 1024);
+  const a = await fixture(t, {
+    'hero.json': '\uFEFF' + json('3.8-from-4.0.12') + pad, 'hero.atlas': '',
+    'broken.json': pad + '{', 'settings.json': pad + '{}'
+  });
+  const b = await fixture(t, {
+    'other.json': pad + json('4.2.43'),
+    'old.json': pad + JSON.stringify({ bones: [{name:'root'}], slots: [], skins: {}, animations: {} })
+  });
+  const read = t.mock.method(fs, 'readFile');
+  const post = t.mock.method(require('node:worker_threads').Worker.prototype, 'postMessage');
+  const [first, second] = await Promise.all([assets.scanDirectory(a), assets.scanDirectory(b)]);
+  assert.deepEqual(first.warnings, []);
+  assert.deepEqual(first.projects.map(p => p.fileName), ['hero.json']);
+  assert.deepEqual(second.projects.map(p => p.fileName), ['old.json','other.json']);
+  assert.equal(read.mock.callCount(), 0);
+  assert.equal(post.mock.callCount(), 5);
+  assert.ok(post.mock.calls.every(call => call.arguments[0].text === undefined));
+  const file = path.join(a, 'hero.json');
+  assert.equal((await assets.findSkeletonAssetPair(file)).skeletonPath, file);
+  for (const [project, series] of [[first.projects[0],'3.8'], [second.projects[0],'2.1'], [second.projects[1],'4.2']]) {
+    assert.equal((await assets.detectSpineFileCompatibility(project.fullPath)).series, series);
+  }
+  assert.equal(post.mock.callCount(), 5, 'cached classifications avoid another worker request');
+  await fs.writeFile(file, json('4.1.12') + pad);
+  assert.equal((await assets.detectSpineFileCompatibility(file)).series, '4.1');
+  assert.equal(post.mock.callCount(), 6);
+});
+
+test('large preview text is reused and worker errors do not poison the next request', async t => {
+  const { readMetadata } = require('../src/skeleton-metadata');
+  const missing = path.join(await fixture(t, {}), 'missing.json');
+  const size = 1024 * 1024;
+  const pad = ' '.repeat(size);
+  await assert.rejects(readMetadata(missing, size), { code: 'ENOENT' });
+  await assert.rejects(assets.detectSpineFileCompatibility(missing, pad + '{'), SyntaxError);
+  const info = await assets.detectSpineFileCompatibility(missing, pad + json('4.2.43'));
+  assert.equal(info.series, '4.2');
+  assert.equal(info.mismatch, false);
+});
+
+test('opening a bookmark outside the scan reads only the matching JSON', async t => {
+  const dir = await fixture(t, { 'hero.json': json(), 'hero.atlas': '', 'other.json': json(), 'broken.json': '{' });
+  const read = t.mock.method(fs, 'readFile');
+  const file = path.join(dir, 'hero.json');
+  const pair = await assets.findSkeletonAssetPair(file);
+  assert.equal(pair.skeletonPath, file);
+  assert.equal((await assets.detectSpineFileCompatibility(file)).series, '4.3');
+  assert.deepEqual(read.mock.calls.map(call => call.arguments[0]), [file]);
+});
+
+test('preview reads the JSON and Unity atlas once each and preserves Unicode after removing BOMs', async t => {
+  const skeleton = json('4.2.12').replace('Idle', 'Đứng yên');
+  const atlas = 'Ánh sáng #1%.PNG\nsize: 1,1\n';
+  const dir = await fixture(t, { 'Hero.JSON': '\uFEFF' + skeleton, 'Hero.ATLAS.TXT': '\uFEFF' + atlas });
+  const file = path.join(dir, 'Hero.JSON'), sheet = path.join(dir, 'Hero.ATLAS.TXT');
+  const read = t.mock.method(fs, 'readFile');
+  const result = await readPreviewFiles(file, sheet);
+  assert.deepEqual(read.mock.calls.map(call => call.arguments[0]), [file, sheet]);
+  assert.equal(result.version.series, '4.2');
+  assert.equal(result.jsonText, skeleton);
+  assert.equal(result.atlasText, atlas);
+  assert.equal(result.bytes, null);
+});
+
+test('binary previews transfer exactly the skeleton bytes and skip unsupported files before atlas loading', async t => {
+  const binary = await fs.readFile(path.join(__dirname, 'fixtures/3.6/spineboy-pro.skel'));
+  const dir = await fixture(t, { 'a.skel': binary, 'a.atlas': '', 'bad.skel': 'unsupported' });
+  const result = await readPreviewFiles(path.join(dir, 'a.skel'), path.join(dir, 'a.atlas'));
+  assert.equal(result.version.series, '3.6');
+  assert.equal(result.jsonText, undefined);
+  assert.ok(result.bytes instanceof ArrayBuffer);
+  assert.deepEqual(Buffer.from(result.bytes), binary);
+  const unsupported = await readPreviewFiles(path.join(dir, 'bad.skel'), path.join(dir, 'absent.atlas'));
+  assert.equal(unsupported.version.mismatch, true);
+  assert.equal(unsupported.bytes, undefined);
+});
+
+test('texture URLs preserve special characters and change on replacement without reading image bytes through IPC', async t => {
+  const names = ['Ánh sáng #1%.PNG', 'second.jpg'];
+  const dir = await fixture(t, { [names[0]]: 'first', [names[1]]: 'second' });
+  const atlas = path.join(dir, 'hero.atlas');
+  const read = t.mock.method(fs, 'readFile');
+  const urls = await textureUrls(atlas, names);
+  assert.deepEqual(urls.map(url => fileURLToPath(url)), names.map(name => path.join(dir, name)));
+  assert.deepEqual(await textureUrls(atlas, names), urls);
+  await fs.writeFile(path.join(dir, names[0]), 'replacement');
+  const updated = await textureUrls(atlas, names);
+  assert.notEqual(updated[0], urls[0]);
+  assert.equal(updated[1], urls[1]);
+  await assert.rejects(textureUrls(atlas, ['absent.png']), /absent\.png/);
+  assert.equal(read.mock.callCount(), 0);
+});
+
+test('replacing a skeleton or atlas in place changes the preview bounds key', async t => {
+  const dir = await fixture(t, { 'a.json': json('4.2.11'), 'a.atlas': 'page.png' });
+  const file = path.join(dir, 'a.json'), atlas = path.join(dir, 'a.atlas');
+  const key = async () => (await readPreviewFiles(file, atlas)).previewKey;
+  const original = await key();
+  assert.equal(await key(), original);
+  await fs.writeFile(file, json('4.2.11').replace('Idle', 'Walk'));
+  const changed = await key();
+  assert.notEqual(changed, original);
+  await fs.writeFile(atlas, 'hero.png');
+  assert.notEqual(await key(), changed);
+});
+
+test('bounds reuse is isolated by asset, clip, skin, pinned skins and fitting method', () => {
+  const cache = createPreviewCache();
+  const player = { config: {previewKey:'a'}, skeleton:{skin:{name:'base'}}, pinnedSkins:new Set() };
+  let calls = 0;
+  const fit = (name='walk', mode='player') => cache.bounds(player, { name }, mode,
+    () => ({ x:++calls, y:0, width:200, height:100 }));
+  fit().width = 0;
+  assert.deepEqual(fit(), {x:1,y:0,width:200,height:100});
+  assert.equal(fit('run').x, 2);
+  assert.equal(fit('walk','visible').x, 3);
+  player.skeleton.skin.name = 'blue';
+  assert.equal(fit().x, 4);
+  player.pinnedSkins.add('helmet');
+  assert.equal(fit().x, 5);
+  player.config.previewKey = 'b';
+  assert.equal(fit().x, 6);
+  player.config.previewKey = 'a';
+  assert.equal(fit().x, 5);
+});
+
+test('bounds cache evicts least recently used entries and retries invalid measurements', () => {
+  const cache = createPreviewCache({maxFrames:2});
+  const player = {options:{previewKey:'legacy'},skeleton:{}};
+  let calls = 0;
+  const fit = (name,width=5) => cache.bounds(player,{name},'legacy',()=>({x:++calls,y:0,width,height:5}));
+  fit('idle', NaN);
+  assert.equal(fit('idle').x,2);
+  fit('jump');
+  assert.equal(fit('idle').x,2);
+  fit('run');
+  assert.equal(fit('jump').x,5);
+});
+
+test('image cache shares pending loads, retries errors, and limits retained count and bytes', async () => {
+  let fail = true;
+  const createImage = () => ({
+    naturalHeight:1,
+    set src(url) {
+      this.naturalWidth = url === 'large' ? 5 : url === 'medium' ? 4 : 1;
+      queueMicrotask(() => fail ? this.onerror() : this.onload());
+    }
+  });
+  const cache = createPreviewCache({maxImages:2, maxBytes:16, createImage});
+  await assert.rejects(cache.image('a','broken.png'), /broken.png/);
+  fail = false;
+  const a = cache.image('a');
+  assert.equal(cache.image('a'),a);
+  const b = await cache.image('b');
+  assert.equal(await cache.image('a'),await a);
+  await cache.image('c');
+  assert.notEqual(await cache.image('b'),b);
+  const medium = await cache.image('medium');
+  assert.notEqual(await cache.image('a'),await a);
+  assert.notEqual(await cache.image('medium'),medium);
+  assert.notEqual(await cache.image('large'),await cache.image('large'));
+});
+
+test('indexed files reflect in-place edits including version, invalid JSON and newly ambiguous exports', async t => {
+  const dir = await fixture(t, { 'hero.json': json('4.2.12'), 'textures.atlas': '', 'settings.json': '{}' });
+  const file = path.join(dir, 'hero.json');
+  const sibling = path.join(dir, 'settings.json');
+  await assets.scanDirectory(dir);
+  assert.equal((await assets.findSkeletonAssetPair(file)).skeletonPath, file);
+  await fs.writeFile(file, json('3.8.99'));
+  await fs.utimes(file, 1700000000, 1700000000);
+  assert.equal((await assets.detectSpineFileCompatibility(file)).series, '3.8');
+  await fs.writeFile(sibling, json());
+  assert.equal((await assets.findSkeletonAssetPair(file)).skeletonPath, null);
+  await fs.writeFile(sibling, '{}');
+  assert.equal((await assets.findSkeletonAssetPair(file)).skeletonPath, file);
+  await fs.writeFile(file, '{');
+  assert.equal((await assets.findSkeletonAssetPair(file)).skeletonPath, null);
+  await fs.writeFile(file, json());
+  assert.equal((await assets.detectSpineFileCompatibility(file)).series, '4.3');
+});
+
+test('indexed pairs follow atlas replacement and skeleton deletion without a manual rescan', async t => {
+  const dir = await fixture(t, { 'hero.json': json(), 'hero.atlas.txt': '' });
+  const file = path.join(dir, 'hero.json');
+  const atlas = path.join(dir, 'hero.atlas');
+  await assets.scanDirectory(dir);
+  await fs.rename(atlas + '.txt', atlas);
+  assert.equal((await assets.findSkeletonAssetPair(file)).atlasPath, atlas);
+  await fs.unlink(atlas);
+  assert.equal((await assets.findSkeletonAssetPair(file)).atlasPath, null);
+  await fs.writeFile(atlas, '');
+  assert.equal((await assets.findSkeletonAssetPair(file)).atlasPath, atlas);
+  await fs.unlink(file);
+  assert.equal((await assets.findSkeletonAssetPair(file)).skeletonPath, null);
+});
+
+test('deleting a binary within one directory timestamp tick restores the numbered project JSON fallback', async t => {
+  const dir = await fixture(t, { '001.spine': '', 'hero.json': json(), 'hero.skel': 'binary', 'hero.atlas': '' });
+  const fixed = await fs.stat(dir, { bigint: true });
+  const stat = fs.stat;
+  t.mock.method(fs, 'stat', (file, options) => file === dir ? Promise.resolve(fixed) : stat(file, options));
+  await assets.scanDirectory(dir);
+  await fs.unlink(path.join(dir, 'hero.skel'));
+  const pair = await assets.findSkeletonAssetPair(path.join(dir, '001.spine'));
+  assert.equal(pair.skeletonPath, path.join(dir, 'hero.json'));
 });
 
 test('discovers BOM-prefixed JSON exports for every supported runtime', async t => {

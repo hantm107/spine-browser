@@ -14,11 +14,8 @@ contextBridge.exposeInMainWorld("spineApi", {
   selectFolder: () => ipcRenderer.invoke("select-folder"),
   scanDirectory: (folderPath) => ipcRenderer.invoke("scan-directory", folderPath),
   resolveSpineAssets: (spineFilePath) => ipcRenderer.invoke("resolve-spine-assets", spineFilePath),
-  fileUrlForPath: (filePath) => ipcRenderer.invoke("file-url-for-path", filePath),
-  readTextFile: (filePath) => ipcRenderer.invoke("read-text-file", filePath),
-  readDataUri: (filePath) => ipcRenderer.invoke("read-data-uri", filePath),
-  resolveRelativeResource: (baseFilePath, relativeName) => ipcRenderer.invoke("resolve-relative-resource", baseFilePath, relativeName),
-  detectSpineVersion: (filePath) => ipcRenderer.invoke("detect-spine-version", filePath),
+  readPreviewFiles: (skeleton, atlas) => ipcRenderer.invoke("read-preview-files", skeleton, atlas),
+  previewTextureUrls: (atlas, names) => ipcRenderer.invoke("preview-texture-urls", atlas, names),
   openInExplorer: (filePath) => ipcRenderer.invoke("open-file-in-explorer", filePath),
   openInSpine: (filePath) => ipcRenderer.invoke("open-file-in-spine", filePath),
 });

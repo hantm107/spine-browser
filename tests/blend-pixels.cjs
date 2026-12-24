@@ -22,8 +22,29 @@ module.exports = async ({ fixtures, evaluate, until, win, checks, wait }) => {
     fs.writeFileSync(path.join(folder,'blend.atlas'),`\nblend.png\nsize: 2,1\nformat: RGBA8888\nfilter: Nearest,Nearest\nrepeat: none\npma: ${pma}\n`+['paint','clear'].map((name,i)=>`${name}\n  rotate: false\n  xy: ${i}, 0\n  size: 1, 1\n  orig: 1, 1\n  offset: 0, 0\n  index: -1\n`).join(''));
     fs.writeFileSync(path.join(folder,'blend.png'),png(pma?[77,26,51,128,0,0,0,0]:[153,51,102,128,240,80,160,0]));
     const file = path.join(folder,'blend.json');
-    await evaluate(`selectProject(${JSON.stringify({id:file,fullPath:file,name:'Blend test',fileName:'blend.json',folder})})`);
+    const select = `selectProject(${JSON.stringify({id:file,fullPath:file,name:'Blend test',fileName:'blend.json',folder})})`;
+    await evaluate(select);
     await until('!!activePlayer?.skeleton');
+    if (pma) {
+      // Run the second set of GPU pixel checks with a cached page on a new context.
+      await evaluate(`window.blendTexture=()=>activePlayer.textures?.[0] ||
+        activePlayer.assetManager.require(activePlayer.config.atlas).pages[0].texture;
+        window.oldBlendTexture=blendTexture();window.oldBlendImage=oldBlendTexture.getImage();true`);
+      await evaluate(select);
+      await until('!!activePlayer?.skeleton');
+      const reused=await evaluate(`(()=>{
+        const texture=blendTexture(), result={sameImage:texture.getImage()===oldBlendImage,newTexture:texture!==oldBlendTexture};
+        delete window.oldBlendImage;delete window.oldBlendTexture;delete window.blendTexture;
+        const skeleton=activePlayer.skeleton, original=skeleton.getBounds;
+        let samples=0;
+        skeleton.getBounds=function(...args){samples++;return original.apply(this,args);};
+        try {playbackControls.choose('idle',false);} finally {skeleton.getBounds=original;}
+        return {...result,samples};
+      })()`);
+      assert.deepEqual(reused,{sameImage:true,newTexture:true,samples:0},series+' preview cache');
+      checks.push({name:series+' reuses the page and bounds, with a new GL texture', result:reused});
+      console.log('PASS',checks.at(-1).name);
+    }
     await wait(Number(series)>=4 ? 1000 : 100);
     const results = [];
     for (let mode=0;mode<4;mode++) for (const clear of [false,true]) {

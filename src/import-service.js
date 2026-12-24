@@ -158,8 +158,13 @@ async function publishToMainFolder({mainFolder,mainProject,group,projectFile,fil
   }
 }
 function createImportService({root, cliPath='C:\\Program Files\\Spine\\Spine.com', onProgress=()=>{}}) {
-  const sessions = new Map(), plans = new Map(); let queue = Promise.resolve();
-  function serial(fn) { const next=queue.then(fn); queue=next.catch(()=>{}); return next; }
+  const sessions = new Map(), plans = new Map(); let queue = Promise.resolve(), pending = 0;
+  function serial(fn) {
+    pending++;
+    const next=queue.then(fn).finally(()=>{pending--;});
+    queue=next.catch(()=>{});
+    return next;
+  }
   function progress(text) { onProgress(text); }
   async function config(dir) {
     await fs.mkdir(dir,{recursive:true}); const file=path.join(dir,'export-settings.json');
@@ -352,7 +357,8 @@ function createImportService({root, cliPath='C:\\Program Files\\Spine\\Spine.com
     await runSpine(p.main.cli,['-u',p.main.version,'-i',images,'-o',dir,'-n','merged','-p',settings]);
     p.preview={skeletonPath:json,atlasPath:path.join(dir,'merged.atlas'),version:p.main.version,animation:p.merged.animationName,animations:p.merged.animationNames}; return p.preview;
   }
-  return {inspect:(...a)=>serial(()=>inspect(...a)),reconstruct:(...a)=>serial(()=>reconstruct(...a)),preview:(...a)=>serial(()=>preview(...a)),plan:(...a)=>serial(()=>plan(...a)),previewPlan:(...a)=>serial(()=>previewPlan(...a)),appendsToMain,execute:(...a)=>serial(()=>execute(...a))};
+  return {isBusy:()=>pending>0, sourceProjects:()=>Array.from(sessions.values(), s=>s.project),
+    inspect:(...a)=>serial(()=>inspect(...a)),reconstruct:(...a)=>serial(()=>reconstruct(...a)),preview:(...a)=>serial(()=>preview(...a)),plan:(...a)=>serial(()=>plan(...a)),previewPlan:(...a)=>serial(()=>previewPlan(...a)),appendsToMain,execute:(...a)=>serial(()=>execute(...a))};
 }
 const cloneOptions = o => structuredClone(o);
 const ownAnimation=(data,name)=>Object.prototype.hasOwnProperty.call(data.animations||{},name);

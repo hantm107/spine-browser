@@ -3,7 +3,7 @@
   const state={main:null,import:null,plan:null,result:null,overrides:{},sequenceRenames:{},sequenceGroups:[],selectedAnimations:[],selectionConfirmed:false,previewReady:false,busy:false};
   let appendSources=[],appendListRequest=0,takingAppendSource=false,imageFolderEdited=false;
   const appendKey=file=>(file||'').replace(/\\/g,'/').toLowerCase();
-  const views=Object.fromEntries(['main','import','combined'].map(role=>[role,window.createImportPreview($(role+'Preview'),$(role+'PreviewStatus'))]));
+  const views=Object.fromEntries(['main','import','combined'].map(role=>[role,window.createImportPreview($(role+'Preview'),$(role+'PreviewStatus'),()=>refreshTimeline(role))]));
   for(const role of ['main','import','combined']){
     const label=document.createElement('label'),select=document.createElement('select');label.textContent='Preview skin';select.id=role+'Skin';select.disabled=true;label.append(select);
     $(role+'Preview').before(label);select.onchange=()=>{views[role].skin(select.value);if(role==='import'){resetSequences();state.overrides={};invalidate();}optionHints();};
@@ -12,8 +12,14 @@
     const autoLabel=document.createElement('label'),auto=document.createElement('input');auto.type='checkbox';auto.checked=true;auto.id=role+'AutoFit';autoLabel.className='preview-auto-fit';autoLabel.append(auto,'Auto fit');auto.onchange=()=>views[role].autoFit(auto.checked);
     const fit=document.createElement('button');fit.textContent='Fit animation';fit.id=role+'Fit';fit.onclick=()=>{auto.checked=false;views[role].fit();};$(role+'Play').after(fit,autoLabel);
   }
-  let frame;
-  function tick(){for(const role of ['main','import','combined']){views[role].updateFrame();const value=views[role].inspect(),duration=views[role].duration(),timeline=$(role+'Timeline');$(role+'Fit').disabled=!value?.bones;timeline.disabled=!duration;timeline.max=duration;if(value&&duration)timeline.value=(value.time||0)%duration;}frame=requestAnimationFrame(tick);}tick();
+  function refreshTimeline(role){
+    const value=views[role].inspect(),duration=views[role].duration(),timeline=$(role+'Timeline');
+    $(role+'Fit').disabled=!value?.bones;
+    timeline.disabled=!duration;
+    timeline.max=duration;
+    if(value&&duration)timeline.value=(value.time||0)%duration;
+  }
+  Object.keys(views).forEach(refreshTimeline);
   let revision=0;
   const settings=()=>({cliPath:$('cliPath').value.trim(),editorVersion:$('editorVersion').value.trim()});
   try{const saved=JSON.parse(localStorage.getItem('spineImportSettings')||'null');if(saved){$('cliPath').value=saved.cliPath;$('editorVersion').value=saved.editorVersion||'';}}catch{}
@@ -217,7 +223,7 @@
   $('openResult').onclick=()=>window.spineApi.openInSpine(state.result.project);
   $('revealResult').onclick=()=>window.spineApi.openInExplorer(state.result.project);
   $('useResult').onclick=()=>work(()=>open('main',state.result.project));
-  window.addEventListener('beforeunload',()=>{cancelAnimationFrame(frame);Object.values(views).forEach(v=>v.dispose());});
+  window.addEventListener('beforeunload',()=>Object.values(views).forEach(v=>v.dispose()));
   // Exposed as a small UI controller for actual Electron integration checks.
   window.importWorkspace={open:(role,file)=>work(()=>open(role,file)),state,views};
   update();

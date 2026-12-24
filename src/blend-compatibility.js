@@ -10,12 +10,12 @@ window.SpineBlendCompatibility = (() => {
     if (!Texture) throw new Error('The runtime has no WebGL texture loader.');
     let state = installed.get(Texture);
     if (!state) {
-      state = { sources: new Map() };
+      state = { sources: new WeakMap() };
       installed.set(Texture, state);
       const update = Texture.prototype.update;
       Texture.prototype.update = function (...args) {
         const image = this.getImage();
-        if (!(sourceFormat in this)) this[sourceFormat] = state.sources.get(image.src) === true;
+        if (!(sourceFormat in this)) this[sourceFormat] = state.sources.get(image) === true;
         const gl = this.context?.gl || this.gl;
         const previous = gl.getParameter(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL);
         const disable = Texture.DISABLE_UNPACK_PREMULTIPLIED_ALPHA_WEBGL;
@@ -42,7 +42,10 @@ window.SpineBlendCompatibility = (() => {
         graphics.getDestGLBlendMode = (gl, mode) => mode === screen ? gl.ONE_MINUS_SRC_COLOR : destination(gl, mode);
       }
     }
-    state.sources = new Map(pages.map(page => [textures[page.name], page.pma === true]));
+    // Multiple importer previews may load the same image with different atlas
+    // settings. Bind its format immediately before each synchronous GL upload.
+    const formats = new Map(pages.map(page => [textures[page.name], page.pma === true]));
+    return image => state.sources.set(image, formats.get(image.src) === true);
   }
   return { configure };
 })();

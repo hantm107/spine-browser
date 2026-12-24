@@ -7,7 +7,7 @@ window.attachPlaybackControls = function(player, project, preferences, save, sta
   const currentTime = () => { const entry=track(); return entry ? entry[clock(entry)] || 0 : 0; };
   const duration = () => track()?.animation.duration || 0;
   const position = () => loop && duration()>0 ? currentTime()%duration() : currentTime();
-  let loop = preferences.loop !== false, frameId;
+  let loop = preferences.loop !== false;
   const button = (label, action, parent=host) => { const b=document.createElement('button'); b.textContent=label;b.type='button';b.onclick=action;parent.append(b);return b; };
   const animations = document.createElement('div'); animations.className='animation-buttons'; animations.setAttribute('aria-label','Animations'); host.append(animations);
   const buttons = new Map();
@@ -18,8 +18,11 @@ window.attachPlaybackControls = function(player, project, preferences, save, sta
     player.animationState.clearTracks();
     player.animationState.setAnimation(0,name,loop);
     const fresh=track();fresh[clock(fresh)]=target;
-    player.skeleton.setToSetupPose();player.animationState.apply(player.skeleton);player.skeleton.updateWorldTransform(2);
+    if (player.skeleton.setupPose) player.skeleton.setupPose();
+    else player.skeleton.setToSetupPose();
+    player.animationState.apply(player.skeleton);player.skeleton.updateWorldTransform(2);
     if ('playTime' in player) player.playTime=target;
+    player.requestPreviewFrame();
   }
   function choose(name, remember=true) {
     if(player.config) player.config.animation=name;
@@ -37,7 +40,7 @@ window.attachPlaybackControls = function(player, project, preferences, save, sta
   button('+1 frame',()=>{player.paused=true;seek(position()+1/fps);},transport).id='nextFrameBtn';
   const mode=document.createElement('select');mode.id='loopMode';mode.setAttribute('aria-label','Playback mode');
   for(const [value,label]of [['loop','Loop'],['once','Play once']]){const o=new Option(label,value);mode.add(o);}mode.value=loop?'loop':'once';
-  mode.onchange=()=>{loop=mode.value==='loop';if(track())track().loop=loop;preferences.loop=loop;save();};transport.append(mode);
+  mode.onchange=()=>{loop=mode.value==='loop';if(track())track().loop=loop;preferences.loop=loop;save();update();};transport.append(mode);
   const speedLabel=document.createElement('label');speedLabel.textContent='Speed: ';
   const speed=document.createElement('select');speed.id='playbackSpeed';speed.setAttribute('aria-label','Playback speed');
   for(const n of [0.25,0.5,1,1.5,2])speed.add(new Option(`${n}×`,String(n)));
@@ -86,11 +89,11 @@ window.attachPlaybackControls = function(player, project, preferences, save, sta
     timeline.max=String(length);timeline.value=String(loop&&length>0?elapsed%length:Math.min(elapsed,length));timeline.disabled=!length;
     time.textContent=`${Number(timeline.value).toFixed(2)} / ${length.toFixed(2)} s · ${fps} fps`;
     pause.textContent=player.paused?'Play':'Pause';
-    frameId=requestAnimationFrame(update);
   }
+  player.onPreviewFrame=update;
   update();
   return { dispose(){
-    cancelAnimationFrame(frameId);
+    player.onPreviewFrame=null;
     if(canvas){
       for(const [name,handler]of Object.entries(previewEvents))canvas.removeEventListener(name,handler,true);
       if(scrub && canvas.hasPointerCapture(scrub.id))canvas.releasePointerCapture(scrub.id);

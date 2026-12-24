@@ -1,7 +1,7 @@
 const {app,BrowserWindow,ipcMain}=require('electron');
 const path=require('node:path'),fs=require('node:fs'),assert=require('node:assert/strict');
 const {buildMerge}=require('../src/import-merge');
-const {pathToFileURL}=require('node:url');
+const {registerPreviewFiles}=require('../src/preview-files');
 const scratch=process.env.SPINE_IMPORT_TEST_DIR,root=path.resolve(__dirname,'..');app.setPath('userData',path.join(scratch,'profile'));
 let win;const wait=ms=>new Promise(r=>setTimeout(r,ms)),checks=[];
 let pendingAppendSource=null,folderDialogs=0,appendRecords=[],latestPlan,failNextPreview=false;
@@ -42,12 +42,8 @@ app.whenReady().then(async()=>{
       }
       fs.writeFileSync(merged,JSON.stringify(previewData));return {skeletonPath:merged,atlasPath:atlas,animation:latestPlan.animationName};
     },
-    'detect-spine-version':(_,file)=>require('../src/project-assets').detectSpineFileCompatibility(file),
-    'read-text-file':(_,file)=>fs.readFileSync(file,'utf8'),
-    'read-data-uri':(_,file)=>`data:${file.endsWith('.png')?'image/png':'application/json'};base64,${fs.readFileSync(file).toString('base64')}`,
-    'file-url-for-path':(_,file)=>pathToFileURL(file).href,
-    'resolve-relative-resource':(_,base,name)=>path.resolve(path.dirname(base),name),
   }))ipcMain.handle(name,handler);
+  registerPreviewFiles(ipcMain);
   win=new BrowserWindow({width:1450,height:1050,show:false,webPreferences:{preload:path.join(root,'src/preload.js'),contextIsolation:true,nodeIntegration:false}});
   win.webContents.on('console-message',(_event,level,message)=>{if(level>=3)console.error('Import UI:',message);});
   await win.loadFile(path.join(root,'src/import.html'));win.showInactive();
@@ -78,6 +74,22 @@ app.whenReady().then(async()=>{
     assert.equal(gesture.resumed,true);assert.equal(gesture.paused,true);assert.ok(gesture.time>gesture.start+.1,JSON.stringify(gesture));
   }
   checks.push('Main, Import, and combined previews support click pause/resume and drag scrubbing without resuming after a drag');
+  const updates=await evaluate(`(async()=>{
+    const frames=async n=>{while(n--)await new Promise(requestAnimationFrame);};
+    await frames(5);
+    const counts={main:0,import:0,combined:0},views=importWorkspace.views;
+    const original=Object.entries(views).map(([role,view])=>[role,view.inspect]);
+    try{
+      for(const [role,inspect] of original)views[role].inspect=()=>{counts[role]++;return inspect();};
+      await frames(6);
+      const idle={...counts};
+      views.main.seek(.12);
+      await frames(4);
+      return {idle,counts};
+    }finally{for(const [role,inspect] of original)views[role].inspect=inspect;}
+  })()`);
+  assert.deepEqual(updates,{idle:{main:0,import:0,combined:0},counts:{main:1,import:0,combined:0}});
+  checks.push('Three paused importer panes stop updating and seeking wakes only one timeline');
   const scrub=await evaluate('(()=>{const slider=document.getElementById("mainTimeline");slider.value=Number(slider.max)/2;slider.dispatchEvent(new Event("input"));return {expected:Number(slider.value),...importWorkspace.views.main.inspect()};})()');
   assert.equal(scrub.paused,true);assert.ok(Math.abs(scrub.time-scrub.expected)<0.01,JSON.stringify(scrub));checks.push('Independent preview timeline scrubbing pauses and seeks the animation');
   await evaluate('document.getElementById("importAnimation").value="walk";document.getElementById("importAnimation").dispatchEvent(new Event("change"));document.getElementById("continueToSettings").click();document.getElementById("review").click()');

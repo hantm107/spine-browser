@@ -1,8 +1,12 @@
 (function(){
-  window.createImportPreview = function(host, status) {
+  window.createImportPreview = function(host, status, refresh) {
     let player=null, runtime=null, request=0, fittedFrame=null, animationFrame=null, targetFrame=null, autoFit=true, lastFitTime=0, scrub=null, suppressClick=false;
     const track=()=>player?.animationState?.getCurrent?.(0)||player?.animationState?.getTrack?.(0);
     const duration=()=>track()?.animation.duration||0;
+    function syncFrame(){
+      if (!player.paused) updateFrame();
+      refresh?.();
+    }
     const position=()=>{const entry=track();return duration()?(entry?.trackTime??entry?.time??0)%duration():0;};
     function visibleBounds(skeleton){
       const offset=new runtime.Vector2(),size=new runtime.Vector2(),hidden=[];
@@ -32,12 +36,11 @@
     }
     // Measure a separate skeleton so fitting never changes playback, deformation,
     // or the selected skin. Invisible effect attachments must not shrink the rig.
-    function fit(){
-      if(!player?.skeleton||!runtime)return;
+    function measureAnimation(animation){
       const skeleton=new runtime.Skeleton(player.skeleton.data);
       if(player.skeleton.skin)skeleton.setSkin(player.skeleton.skin);
       skeleton.setToSetupPose();
-      const animation=track()?.animation,state=new runtime.AnimationState(new runtime.AnimationStateData(skeleton.data));
+      const state=new runtime.AnimationState(new runtime.AnimationStateData(skeleton.data));
       if(animation)state.setAnimation(0,animation.name,true);
       const samples=animation?.duration?90:1;
       let minX=Infinity,minY=Infinity,maxX=-Infinity,maxY=-Infinity;
@@ -47,12 +50,20 @@
         if(bounds){minX=Math.min(minX,bounds.x);minY=Math.min(minY,bounds.y);maxX=Math.max(maxX,bounds.x+bounds.width);maxY=Math.max(maxY,bounds.y+bounds.height);}
       }
       if(!Number.isFinite(minX))return;
-      animationFrame={x:minX,y:minY,width:Math.max(1,maxX-minX),height:Math.max(1,maxY-minY)};targetFrame=null;
+      return {x:minX,y:minY,width:Math.max(1,maxX-minX),height:Math.max(1,maxY-minY)};
+    }
+    function fit(){
+      if(!player?.skeleton||!runtime)return;
+      const animation=track()?.animation;
+      const frame=window.SpinePreviewCache.bounds(player,animation,'visible',()=>measureAnimation(animation));
+      if(!frame)return;
+      animationFrame=frame;targetFrame=null;
       if(player.config){
         const viewport=player.config.viewport;viewport.animations ||= {};
         if(animation)viewport.animations[animation.name]={...animationFrame,padLeft:'6%',padRight:'6%',padTop:'6%',padBottom:'6%'};
       }
       applyFrame(animationFrame);player.animationState.apply(player.skeleton);player.skeleton.updateWorldTransform(2);updateFrame(true);
+      player.requestPreviewFrame();
     }
     function seek(time){
       const entry=track();if(!entry)return;
@@ -62,8 +73,9 @@
       player.skeleton.setToSetupPose();player.animationState.apply(player.skeleton);player.skeleton.updateWorldTransform(2);
       if('playTime'in player)player.playTime=target;
       updateFrame(true);
+      player.requestPreviewFrame();
     }
-    function dispose(){request++;scrub=null;suppressClick=false;host.classList.remove('scrubbing');try{player?.dispose();}catch{}player=null;runtime=null;fittedFrame=null;animationFrame=null;targetFrame=null;host.replaceChildren();}
+    function dispose(){request++;scrub=null;suppressClick=false;host.classList.remove('scrubbing');try{player?.dispose();}catch{}player=null;runtime=null;fittedFrame=null;animationFrame=null;targetFrame=null;host.replaceChildren();refresh?.();}
     host.title='Click to pause or resume. Drag left or right to scrub the animation.';
     host.addEventListener('pointerdown',event=>{
       if(event.button!==0||event.isPrimary===false||!event.target.closest('canvas')||!track())return;
@@ -88,31 +100,24 @@
       dispose();const token=request, current=()=>request===token;
       status.textContent='Loading preview…';
       try {
-        const api=window.spineApi, version=await api.detectSpineVersion(assets.skeletonPath);
+        const preview=await window.SpinePreviewAssets.load(assets,current);
+        if(!current()||!preview)return;
+        const {version,json,options}=preview;
         if(version.mismatch)throw Error(`Preview runtime unavailable for Spine ${version.fileVersion}.`);
-        const loadedRuntime=await window.SpineRuntimeLoader.load(version.series);
-        const [atlasText,json,skeletonURI,atlasUrl,skeletonUrl,atlasURI]=await Promise.all([api.readTextFile(assets.atlasPath),api.readTextFile(assets.skeletonPath).then(JSON.parse),api.readDataUri(assets.skeletonPath),api.fileUrlForPath(assets.atlasPath),api.fileUrlForPath(assets.skeletonPath),api.readDataUri(assets.atlasPath)]);
-        const atlas=new window.SpineRuntimeLoader.atlasRuntime.TextureAtlas(atlasText), textures={}, rawDataURIs={[skeletonUrl]:skeletonURI,[atlasUrl]:atlasURI};
-        await Promise.all(atlas.pages.map(async page=>{
-          const file=await api.resolveRelativeResource(assets.atlasPath,page.name),url=await api.fileUrlForPath(file),uri=await api.readDataUri(file);
-          textures[page.name]=uri;rawDataURIs[url]=uri;rawDataURIs[atlasUrl.slice(0,atlasUrl.lastIndexOf('/')+1)+page.name]=uri;
-        }));
-        if(!current())return;
-        runtime=loadedRuntime;
-        window.SpineBlendCompatibility.configure(runtime,textures,atlas.pages);
+        runtime=preview.runtime;
         const names=Object.keys(json.animations||{}), chosen=names.includes(animation)?animation:names[0];
-        const success=p=>{if(!current()){p.dispose();return;}player=p;if(skin){p.skeleton.setSkinByName(skin);p.skeleton.setSlotsToSetupPose();}if(chosen){p.setAnimation(chosen,true);p.paused=false;p.play?.();}fit();status.textContent=`Spine ${version.fileVersion}${chosen?' · '+chosen:''}`;};
+        const success=p=>{if(!current()){p.dispose();return;}player=p;p.onPreviewFrame=syncFrame;if(skin){p.skeleton.setSkinByName(skin);p.skeleton.setSlotsToSetupPose();}if(chosen){p.setAnimation(chosen,true);p.paused=false;p.play?.();}fit();refresh?.();status.textContent=`Spine ${version.fileVersion}${chosen?' · '+chosen:''}`;};
         const error=(_p,message)=>{if(current())status.textContent='Preview failed: '+message;};
         if(version.kind==='legacy') {
-          player=new window.LegacySpinePlayer(host,{runtime,series:version.series,atlasText,textures,skeletonDataURI:skeletonURI,isJson:true,json,premultipliedAlpha:true,chooseAnimation:()=>chosen,success,error});
+          player=new window.LegacySpinePlayer(host,{...options,premultipliedAlpha:true,chooseAnimation:()=>chosen,success,error});
           await player.ready;
         } else {
           await new Promise((resolve,reject)=>{
-            player=new runtime.SpinePlayer(host,{jsonUrl:skeletonUrl,skeleton:skeletonUrl,atlasUrl,atlas:atlasUrl,rawDataURIs,animation:chosen,skin:skin||undefined,showControls:false,showLoading:false,alpha:false,backgroundColor:'#0b1120',premultipliedAlpha:true,success:p=>{success(p);resolve();},error:(p,message)=>{error(p,message);reject(Error(message));}});
+            player=window.SpinePreviewAssets.createPlayer(runtime,host,{...options,animation:chosen,skin:skin||undefined,showControls:false,showLoading:false,alpha:false,backgroundColor:'#0b1120',premultipliedAlpha:true,success:p=>{success(p);resolve();},error:(p,message)=>{error(p,message);reject(Error(message));}});
           });
         }
       }catch(error){if(current())status.textContent=error.message;throw error;}
     }
-    return {show,dispose,seek,fit(){autoFit=false;fit();},autoFit(enabled){autoFit=enabled;updateFrame(true);},updateFrame,duration,skin(name){if(player?.skeleton){player.skeleton.setSkinByName(name);player.skeleton.setSlotsToSetupPose();player.skeleton.updateCache?.();if(player.config)player.config.skin=name;player.animationState.apply(player.skeleton);player.skeleton.updateWorldTransform(2);fit();}},inspect(){const entry=track();return player&&{version:player.skeleton?.data.version,animation:entry?.animation?.name,time:entry?.trackTime??entry?.time,paused:player.paused,bones:player.skeleton?.bones.length,frame:fittedFrame,animationFrame,autoFit};},choose(name){if(player?.skeleton&&name){player.setAnimation(name,true);fit();player.paused=false;player.play?.();status.textContent=`Spine ${player.skeleton.data.version} · ${name}`;}},toggle(){if(player)player.paused=!player.paused;}};
+    return {show,dispose,seek,fit(){autoFit=false;fit();},autoFit(enabled){autoFit=enabled;updateFrame(true);player?.requestPreviewFrame?.();},updateFrame,duration,skin(name){if(player?.skeleton){player.skeleton.setSkinByName(name);player.skeleton.setSlotsToSetupPose();player.skeleton.updateCache?.();if(player.config)player.config.skin=name;player.animationState.apply(player.skeleton);player.skeleton.updateWorldTransform(2);fit();}},inspect(){const entry=track();return player&&{version:player.skeleton?.data.version,animation:entry?.animation?.name,time:entry?.trackTime??entry?.time,paused:player.paused,bones:player.skeleton?.bones.length,frame:fittedFrame,animationFrame,autoFit};},choose(name){if(player?.skeleton&&name){player.setAnimation(name,true);fit();player.paused=false;player.play?.();status.textContent=`Spine ${player.skeleton.data.version} · ${name}`;}},toggle(){if(player)player.paused=!player.paused;}};
   };
 })();

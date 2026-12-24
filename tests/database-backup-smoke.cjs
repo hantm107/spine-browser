@@ -13,6 +13,9 @@ app.once('browser-window-created',(_event,win)=>{
 require(path.join(process.env.SPINE_BACKUP_APP_ROOT||root,'src/main.js'));
 async function run(win){
   const evaluate=code=>win.webContents.executeJavaScript(code);
+  const {Menu,shell}=require('electron');
+  const cleanup=Menu.getApplicationMenu().items.find(i=>i.label==='Import').submenu.items.find(i=>i.label==='Clear obsolete import sessions…');
+  assert.ok(cleanup);
   async function until(code){for(let i=0;i<100;i++){if(await evaluate(code))return;await wait(30);}throw Error('Timed out: '+code);}
   const source=path.join(scratch,'assets','spark.spine');fs.mkdirSync(path.dirname(source),{recursive:true});fs.writeFileSync(source,'original source bytes');
   await until('!chooseFolderBtn.disabled && !databaseBusy');
@@ -42,6 +45,13 @@ async function run(win){
   await evaluate('spineApi.openImportWorkspace()');const importer=await opened;
   await evaluate("manageDatabase('restore')");assert.match(await evaluate("document.getElementById('databaseMessage').textContent"),/Close the Import animation window/);
   await assert.rejects(importer.webContents.executeJavaScript('spineApi.exportDatabase({})'),/Open the asset library/);
+  const backupDialog=dialog.showMessageBox;
+  let blocked;
+  dialog.showMessageBox=async(_parent,options)=>{blocked=options;return {response:0};};
+  await cleanup.click(cleanup,win);
+  assert.match(blocked.detail,/close the Import animation window/);
+  dialog.showMessageBox=backupDialog;
+  console.log('PASS Import menu refuses cleanup during an open import session');
   assert.equal(confirmations,1);const closed=new Promise(resolve=>importer.once('closed',resolve));importer.close();await closed;
   console.log('PASS restore protects open import sessions and backup IPC only accepts the library window');
   // The same saved bookmark must remain present even after its source disappears.
@@ -58,4 +68,58 @@ async function run(win){
   const recoveryDir=path.join(scratch,'profile','library-backups'),recovery=JSON.parse(fs.readFileSync(path.join(recoveryDir,fs.readdirSync(recoveryDir)[0]),'utf8'));
   assert.equal(recovery.data.workspace.categories[0].name,'Current library');assert.deepEqual(recovery.data.workspace.favorites,{});assert.deepEqual(recovery.data.appendList,[]);
   console.log('PASS confirmed restore reloads actual UI, keeps unavailable links and preserves previous data in a recovery JSON');
+  await until('!chooseFolderBtn.disabled && !databaseBusy');
+  const {randomUUID}=require('node:crypto');
+  function session(){
+    const folder=path.join(scratch,'profile','import-workspace',randomUUID());
+    const work=path.join(folder,randomUUID()),file=path.join(work,'export-settings.json');
+    fs.mkdirSync(work,{recursive:true});fs.writeFileSync(file,'{}');
+    const old=new Date(Date.now()-3*86400000);
+    for(const item of [file,work,folder])fs.utimesSync(item,old,old);
+    return {file,folder};
+  }
+  const favorite=session(),late=session(),obsolete=session();
+  await evaluate('workspace.favorites['+JSON.stringify(favorite.file)+']=true');
+  const moved=[],messages=[];
+  const fakeTrash=async file=>{
+    assert.equal(file,obsolete.folder);
+    fs.renameSync(file,path.join(scratch,'mock-recycle-bin'));
+    moved.push(file);
+  };
+  shell.trashItem=fakeTrash;
+  assert.equal(shell.trashItem,fakeTrash);
+  let accept=false;
+  dialog.showMessageBox=async(_parent,options)=>{
+    messages.push(options);
+    if(accept && options.type==='warning'){
+      await evaluate('workspace.favorites['+JSON.stringify(late.file)+']=true');
+      return {response:1};
+    }
+    return {response:0};
+  };
+  async function clickCleanup(){
+    const start=messages.length;
+    cleanup.click(cleanup,win);
+    for(let i=0;i<150;i++){
+      await wait(20);
+      if(messages.length>start && (!accept || messages.at(-1).type!=='warning')){
+        assert.notEqual(messages.at(-1).type,'error',messages.at(-1).detail);
+        return;
+      }
+    }
+    throw Error('Timed out waiting for cleanup dialog');
+  }
+  await clickCleanup();
+  assert.match(messages[0].message,/2 obsolete import sessions.*4 bytes/);
+  assert.equal(messages[0].defaultId,0);assert.equal(messages[0].cancelId,0);
+  assert.deepEqual(moved,[]);assert.ok(fs.existsSync(obsolete.file));
+  console.log('PASS Import menu previews counts and bytes, protects bookmarks and defaults to Cancel');
+  accept=true;
+  await clickCleanup();
+  assert.deepEqual(moved,[obsolete.folder]);
+  assert.ok(fs.existsSync(late.file)&&fs.existsSync(favorite.file)&&win.isEnabled());
+  assert.match(messages.at(-1).detail,/Recycle Bin: 1/);
+  await clickCleanup();
+  assert.match(messages.at(-1).message,/No obsolete/);
+  console.log('PASS confirmed cleanup rechecks live references, recycles only approved sessions and reports an empty rescan');
 }

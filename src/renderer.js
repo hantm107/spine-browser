@@ -35,15 +35,22 @@ async function manageDatabase(action){
 document.getElementById('exportDatabaseBtn').onclick=()=>manageDatabase('export');
 document.getElementById('restoreDatabaseBtn').onclick=()=>manageDatabase('restore');
 let appendBookmarks={},appendRefresh=0;
+const appendIdsByPath = new Map();
 const appendPending=new Set();
 const appendPathKey=file=>/^[a-z]:/i.test(file||'')?file.replace(/\\/g,'/').toLowerCase():(file||'').replace(/\\/g,'/');
 function appendSourcePath(project){return (project.files||[]).find(f=>/\.spine$/i.test(f.fullPath))?.fullPath||project.fullPath;}
-function appendRecord(project){const key=appendPathKey(appendSourcePath(project));return Object.values(appendBookmarks).find(p=>appendPathKey(p.fullPath)===key);}
+function appendRecord(project){
+  const id = appendIdsByPath.get(appendPathKey(appendSourcePath(project)));
+  return id && appendBookmarks[id];
+}
 async function refreshAppendList(){
   const request=++appendRefresh;
   try{
     const records=await window.spineApi.getAppendList();if(request!==appendRefresh)return;
-    appendBookmarks=Object.fromEntries(records.map(p=>[p.id,p]));renderCategories();
+    appendBookmarks=Object.fromEntries(records.map(p=>[p.id,p]));
+    appendIdsByPath.clear();
+    for(const record of records)appendIdsByPath.set(appendPathKey(record.fullPath),record.id);
+    renderCategories();
     if(activeCategory()==='append')refreshProjectList();else renderProjectList(filteredProjects());
   }catch(error){document.getElementById('categoryMessage').textContent='Append list: '+describeError(error);}
 }
@@ -95,15 +102,12 @@ favoritesOnly.checked = !!workspace.favoritesOnly;
 libraryView.value = workspace.view === 'grid' ? 'grid' : 'list';
 workspace.browseLocations ||= {};
 let browsingCategory = activeCategory(), categoryRequest = 0;
-let browseScrollIntent = 0;
-projectList.addEventListener('wheel',()=>{browseScrollIntent++;},{passive:true});
-projectList.addEventListener('pointerdown',()=>{browseScrollIntent++;},{passive:true});
 function rememberBrowseLocation() {
   const location = {
     folder:currentFolder, selected:(navigationProject || selectedProject)?.id || null,
     search:searchInput.value, scroll:projectList.scrollTop,
   };
-  if(projectList.classList.contains('defer-offscreen')){
+  if(projectViewport.virtual){
     const list=projectList.getBoundingClientRect();
     for(const card of projectList.children){
       const rect=card.getBoundingClientRect();
@@ -113,17 +117,7 @@ function rememberBrowseLocation() {
   workspace.browseLocations[browsingCategory] = location;
 }
 function restoreBrowseLocation(location,request) {
-  projectList.scrollTop=location?.scroll||0;
-  if(!location?.anchor||!projectList.classList.contains('defer-offscreen'))return;
-  const intent=browseScrollIntent,selected=selectedProject?.id,search=searchInput.value,view=libraryView.value;
-  const align=()=>{
-    if(request!==categoryRequest||intent!==browseScrollIntent||navigationProject||selected!==selectedProject?.id||search!==searchInput.value||view!==libraryView.value)return;
-    const card=projectCardCache.get(browsingCategory+'\n'+location.anchor.id)?.item;
-    if(card?.isConnected)projectList.scrollTop+=card.getBoundingClientRect().top-projectList.getBoundingClientRect().top-location.anchor.offset;
-  };
-  // Estimated offscreen heights may settle on the next paint. Keep the same
-  // visible asset in place, including when returning after an app restart.
-  align();requestAnimationFrame(()=>{align();requestAnimationFrame(align);});
+  if(request===categoryRequest)projectViewport.restore(location);
 }
 function saveWorkspace() {
   if(databaseBusy)return;
@@ -189,6 +183,7 @@ function clearPreview() {
 function filteredProjects() {
   const value = searchInput.value.trim().toLowerCase();
   const collection=activeBookmarkMap();
+  if (!collection && !value && !hideSkelCheckbox.checked) return allProjects;
   const projects=collection?favoriteProjects(collection):allProjects;
   return projects.filter(p => (!!collection || includeFileType(p)) && (!value || (p.files || [p]).some(f => (f.fileName || f.name).toLowerCase().includes(value) || (collection?f.fullPath:f.folder).toLowerCase().includes(value))));
 }
@@ -207,10 +202,15 @@ function updateSummary() {
   summary.textContent = favoritesOnly.checked ? `${count} of ${favoriteProjects().length} global favorites shown` : count + ' of ' + allProjects.length + ' assets shown' + (scanWarnings.length ? ' - ' + scanWarnings.length + ' paths skipped' : '');
 }
 
+function cacheThumbnail(key, uri) {
+  thumbnailCache.delete(key);
+  thumbnailCache.set(key, uri);
+  if (thumbnailCache.size > 256) thumbnailCache.delete(thumbnailCache.keys().next().value);
+}
 const thumbnailObserver = new IntersectionObserver(entries=>{
-  for(const entry of entries){if(!entry.isIntersecting)continue;const image=entry.target;thumbnailObserver.unobserve(image);
+  for(const entry of entries){if(!entry.isIntersecting || !entry.target.isConnected)continue;const image=entry.target;thumbnailObserver.unobserve(image);
     const key=image.dataset.thumbnailKey;
-    window.spineApi.loadThumbnail(key).then(uri=>{if(uri){thumbnailCache.set(key,uri);if(image.isConnected)image.src=uri;}}).catch(()=>{});
+    window.spineApi.loadThumbnail(key).then(uri=>{if(uri){cacheThumbnail(key,uri);if(image.isConnected)image.src=uri;}}).catch(()=>{});
   }
 },{root:projectList,rootMargin:'100px'});
 async function captureThumbnail(project,player,current){
@@ -218,7 +218,7 @@ async function captureThumbnail(project,player,current){
   const key=project.thumbnailKey || project.id, rect=player.canvas.getBoundingClientRect();
   if(rect.top<0 || rect.bottom>innerHeight || rect.width<1 || rect.height<1)return;
   try {const uri=await window.spineApi.captureThumbnail(key,{x:rect.x,y:rect.y,width:rect.width,height:rect.height});
-    if(!current())return;thumbnailCache.set(key,uri);
+    if(!current())return;cacheThumbnail(key,uri);
     for(const image of projectList.querySelectorAll('img'))if(image.dataset.thumbnailKey===key || image.closest('li')?.dataset.id===project.id)image.src=uri;
     return uri;
   }catch(error){console.warn('Thumbnail capture failed',error);}
@@ -230,16 +230,35 @@ window.captureSelectedThumbnail=async()=>{
   await new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)));
   return captureThumbnail(project,player,()=>request===previewRequest);
 };
+const projectViewport = new LibraryViewport(projectList, mountCards);
 function renderProjectList(projects) {
-  const scroll = projectList.scrollTop;
-  projectList.classList.toggle('thumbnail-grid',libraryView.value==='grid');
-  projectList.classList.toggle('defer-offscreen',projects.length>100);
-  thumbnailObserver?.disconnect();
+  projectViewport.setProjects(projects, libraryView.value === 'grid');
+}
+function highlightProject() {
+  const id = (navigationProject || selectedProject)?.id;
+  const next = projectCardCache.get(activeCategory()+'\n'+id)?.item;
+  const previous = projectList.querySelector('.selected');
+  if (previous === next) return;
+  previous?.classList.remove('selected');
+  previous?.removeAttribute('aria-current');
+  if (next?.isConnected) {
+    next.classList.add('selected');
+    next.setAttribute('aria-current','true');
+  }
+}
+function mountCards(projects, start, refresh = true) {
   const cards = [], collection = activeCategory();
   for (const project of projects) {
     const cacheKey=collection+'\n'+project.id;
-    const revision=JSON.stringify([project,!!workspace.favorites[project.id],!!appendRecord(project),workspace.categories.filter(c=>c.assets[project.id]).map(c=>[c.id,c.name,c.color])]);
     let cached=projectCardCache.get(cacheKey),item=cached?.item;
+    if (!refresh && item?.isConnected) {
+      // Scrolling alone cannot change the contents or position of an overlapping card.
+      projectCardCache.delete(cacheKey);
+      projectCardCache.set(cacheKey,cached);
+      cards.push(item);
+      continue;
+    }
+    const revision=JSON.stringify([project,!!workspace.favorites[project.id],!!appendRecord(project),workspace.categories.filter(c=>c.assets[project.id]).map(c=>[c.id,c.name,c.color])]);
     if(!cached||cached.revision!==revision){
     item = document.createElement('li');
     item.className = 'project-item';
@@ -251,8 +270,6 @@ function renderProjectList(projects) {
     folder.title = project.fullPath || project.folder;
     if(project.unavailable){const unavailable=document.createElement('span');unavailable.className='unavailable';unavailable.textContent='Unavailable - '+(project.unavailableReason || 'File missing');folder.append(document.createElement('br'),unavailable);}
     const image=document.createElement('img');image.className='asset-thumbnail';image.alt='';image.loading='lazy';
-    const key=project.thumbnailKey || project.id;
-    if(thumbnailCache.has(key))image.src=thumbnailCache.get(key);else{image.dataset.thumbnailKey=key;thumbnailObserver?.observe(image);}
     const text=document.createElement('div');text.className='asset-text';text.append(name,folder);
     const formats=document.createElement('small');formats.textContent=(project.files || [project]).map(f=>f.fileName?.split('.').pop()).filter(Boolean).join(' - ');text.append(formats,assetCategoryTags(project));
     const favorite=document.createElement('button');favorite.className='favorite-button';favorite.textContent=workspace.favorites[project.id]?'\u2605':'\u2606';favorite.title='Toggle favorite';favorite.setAttribute('aria-label','Favorite '+project.name);favorite.setAttribute('aria-pressed',String(!!workspace.favorites[project.id]));
@@ -266,7 +283,7 @@ function renderProjectList(projects) {
       const use=document.createElement('button');use.className='use-append-source';use.textContent='Import animation';use.disabled=!!project.unavailable||project.imagesAvailable===false;use.title=project.imagesAvailable===false?'This source needs an images folder beside its project.':'Open this source in the Import workspace';use.onclick=event=>{event.stopPropagation();useAppendSource(project);};actions.append(use);
     }
     item.append(image,text,actions);
-    item.addEventListener('click', () => { selectProject(project); projectList.focus({preventScroll:true}); });
+    item.addEventListener('click', () => { selectProject(project, true); projectList.focus({preventScroll:true}); });
     cached={revision,item};
     }
     const highlighted = (navigationProject || selectedProject)?.id === project.id;
@@ -274,7 +291,9 @@ function renderProjectList(projects) {
     if(highlighted)item.setAttribute('aria-current','true');else item.removeAttribute('aria-current');
     const thumbnail=item.querySelector('img'),key=project.thumbnailKey||project.id,uri=thumbnailCache.get(key);
     if(uri){if(thumbnail.getAttribute('src')!==uri)thumbnail.src=uri;}
-    else {thumbnail.dataset.thumbnailKey=key;thumbnailObserver?.observe(thumbnail);}
+    else if (!item.isConnected && !thumbnail.hasAttribute('src')) {thumbnail.dataset.thumbnailKey=key;thumbnailObserver.observe(thumbnail);}
+    item.setAttribute('aria-posinset',start+cards.length+1);
+    item.setAttribute('aria-setsize',projectViewport.projects.length);
     projectCardCache.delete(cacheKey);projectCardCache.set(cacheKey,cached);
     cards.push(item);
   }
@@ -284,11 +303,19 @@ function renderProjectList(projects) {
     empty.textContent = activeCategory()==='append'?(searchInput.value.trim()?'No matching Append list sources':'Append list is empty. Add sources with Append +.'):activeBookmarkMap() ? (searchInput.value.trim()?'No matching bookmarks':'No bookmarked assets in this category') : allProjects.length ? 'No matching files' : 'No Spine files found';
     cards.push(empty);
   }
-  // Ordinary selection updates just the highlight. Keeping each card mounted
-  // also preserves Chromium's measured offscreen sizes while browsing.
-  if(projectList.children.length!==cards.length||cards.some((card,i)=>projectList.children[i]!==card))projectList.replaceChildren(...cards);
-  while(projectCardCache.size>Math.max(2000,projects.length))projectCardCache.delete(projectCardCache.keys().next().value);
-  projectList.scrollTop=scroll;
+  // Keep overlapping rows in place so focus, button presses and images survive scrolling.
+  const keep = new Set(cards);
+  for (const item of [...projectList.children]) {
+    if (keep.has(item)) continue;
+    const image = item.querySelector('img');
+    if (image) thumbnailObserver.unobserve(image);
+    item.remove();
+  }
+  cards.forEach((card,i)=>{
+    const existing = projectList.children[i];
+    if (card !== existing) projectList.insertBefore(card,existing || null);
+  });
+  while(projectCardCache.size>Math.max(160,cards.length))projectCardCache.delete(projectCardCache.keys().next().value);
 }
 
 function updateDetailPanel(project) {
@@ -344,37 +371,14 @@ async function setupPreview(project) {
         `${assets.reason || 'No matching export was found.'} ${project.isDirectSpineFile ? 'Open this project in Spine, or add its exported skeleton and atlas for playback.' : 'Place the matching atlas beside this export.'}`);
       return;
     }
-    const version = await window.spineApi.detectSpineVersion(assets.skeletonPath);
-    if (!current()) return;
+    const preview = await window.SpinePreviewAssets.load(assets, current);
+    if (!current() || !preview) return;
+    const { version, runtime, options } = preview;
     if (version.mismatch) {
       assignPreviewText('Unsupported Spine version', `${version.fileVersion ? `This export uses Spine ${version.fileVersion}.` : 'The export version could not be identified.'} Supported versions: ${version.supportedVersions.join(', ')}.`);
       return;
     }
-    const runtime = await window.SpineRuntimeLoader.load(version.series);
-    if (!current()) return;
-    const [skeletonUrl, atlasUrl, atlasText, skeletonDataURI, atlasDataURI] = await Promise.all([
-      window.spineApi.fileUrlForPath(assets.skeletonPath), window.spineApi.fileUrlForPath(assets.atlasPath),
-      window.spineApi.readTextFile(assets.atlasPath), window.spineApi.readDataUri(assets.skeletonPath),
-      window.spineApi.readDataUri(assets.atlasPath),
-    ]);
-    if (!current()) return;
-    const atlas = new window.SpineRuntimeLoader.atlasRuntime.TextureAtlas(atlasText);
-    const textures = {};
-    const isJson = /\.json$/i.test(assets.skeletonPath);
-    // Canonical extension is also used for upper-case .JSON exports: the player tests it case-sensitively.
-    const skeletonKey = isJson ? skeletonUrl.replace(/\.json$/i, '.json') : skeletonUrl;
-    const rawDataURIs = { [skeletonKey]: skeletonDataURI, [atlasUrl]: atlasDataURI };
-    await Promise.all(atlas.pages.map(async page => {
-      const texturePath = await window.spineApi.resolveRelativeResource(assets.atlasPath, page.name);
-      const [url, uri] = await Promise.all([window.spineApi.fileUrlForPath(texturePath), window.spineApi.readDataUri(texturePath)]);
-      textures[page.name] = uri;
-      // Match both canonical file URLs and the runtime's literal parent + page-name lookup.
-      rawDataURIs[url] = uri;
-      rawDataURIs[atlasUrl.slice(0, atlasUrl.lastIndexOf('/') + 1) + page.name] = uri;
-    }));
-    if (!current()) return;
     let playerOptions;
-    window.SpineBlendCompatibility.configure(runtime, textures, atlas.pages);
     const success = (player, name) => {
       if (!current()) return;
       let animation = name || chooseAnimationName(player.skeleton.data.animations.map(a => a.name),player.skeleton.data.animations);
@@ -397,30 +401,28 @@ async function setupPreview(project) {
       queueMicrotask(() => failed(message));
     };
     if (version.kind === 'legacy') {
-      const json = isJson ? JSON.parse(await window.spineApi.readTextFile(assets.skeletonPath)) : null;
-      if (!current()) return;
-      const player = new window.LegacySpinePlayer(playerHost, { runtime, series: version.series, atlasText, textures, skeletonDataURI, isJson, json,
+      const player = new window.LegacySpinePlayer(playerHost, { ...options,
         premultipliedAlpha: true, chooseAnimation: chooseAnimationName, success, error });
       activePlayer = player;
       await player.ready;
     } else {
-      playerOptions = { skeleton: skeletonKey, atlas: atlasUrl, atlasUrl, rawDataURIs,
-        jsonUrl: isJson ? skeletonKey : undefined, skelUrl: isJson ? undefined : skeletonKey,
+      playerOptions = { ...options,
         showControls: false, showLoading: true, backgroundColor: '#111827', alpha: false, premultipliedAlpha: true, defaultMix: 0.2,
         success: player => success(player), error };
-      activePlayer = new runtime.SpinePlayer(playerHost, playerOptions);
+      activePlayer = window.SpinePreviewAssets.createPlayer(runtime, playerHost, playerOptions);
     }
   } catch (error) {
     if (current()) { console.error(error); failed(describeError(error)); }
   }
 }
 
-async function selectProject(project) {
+async function selectProject(project, keepList = false) {
   cancelNavigation();
   selectedProject = project;
   saveWorkspace();
   updateDetailPanel(project);
-  renderProjectList(filteredProjects());
+  if (keepList) highlightProject();
+  else renderProjectList(filteredProjects());
   await setupPreview(project);
 }
 
@@ -488,36 +490,26 @@ document.addEventListener('keydown', event => {
   const target = event.target;
   if (document.querySelector('dialog[open]') || target.closest('input,textarea,select,[contenteditable]:not([contenteditable="false"])')) return;
   if (target.closest('button,a,[role="slider"]') && !projectList.contains(target)) return;
-  const projects = filteredProjects(), cards = [...projectList.querySelectorAll('[data-id]')];
-  if (!projects.length || cards.length !== projects.length) return;
+  const { projects, columns, indices } = projectViewport;
+  if (!projects.length) return;
   event.preventDefault();
-  let index = projects.findIndex(p => p.id === (navigationProject || selectedProject)?.id);
-  if (index < 0) index = 0;
-  else if (event.key === 'ArrowLeft' || event.key === 'ArrowRight') index = Math.max(0,Math.min(projects.length-1,index+(event.key==='ArrowLeft'?-1:1)));
-  else {
-    const rows = [];
-    cards.forEach((card,i) => {
-      const rect = card.getBoundingClientRect();
-      let row = rows.at(-1);
-      if (!row || Math.abs(row.top-rect.top)>2) { row={top:rect.top,items:[]}; rows.push(row); }
-      row.items.push({index:i,x:rect.left+rect.width/2});
-    });
-    const rowIndex = rows.findIndex(row=>row.items.some(item=>item.index===index));
-    const nextRow = rows[rowIndex+(event.key==='ArrowUp'?-1:1)];
-    if (nextRow) {
-      const x = rows[rowIndex].items.find(item=>item.index===index).x;
-      index = nextRow.items.reduce((best,item)=>Math.abs(item.x-x)<Math.abs(best.x-x)?item:best).index;
-    }
+  let index = indices.get((navigationProject || selectedProject)?.id);
+  if (index === undefined) index = 0;
+  else if (event.key === 'ArrowLeft') index = Math.max(0, index - 1);
+  else if (event.key === 'ArrowRight') index = Math.min(projects.length - 1, index + 1);
+  else if (event.key === 'ArrowUp' && index >= columns) index -= columns;
+  else if (event.key === 'ArrowDown' && (Math.floor(index / columns) + 1) * columns < projects.length) {
+    index = Math.min(projects.length - 1, index + columns);
   }
   clearTimeout(navigationTimer);
   navigationProject = projects[index];
-  cards.forEach((card,i)=>{card.classList.toggle('selected',i===index);if(i===index)card.setAttribute('aria-current','true');else card.removeAttribute('aria-current');});
-  cards[index].scrollIntoView({block:'nearest',inline:'nearest'});
+  projectViewport.reveal(index);
+  highlightProject();
   projectList.focus({preventScroll:true});
   const pending = navigationProject;
   navigationTimer = setTimeout(()=>{
-    if (document.querySelector('dialog[open]') || pending.id===selectedProject?.id) { cancelNavigation();renderProjectList(filteredProjects());return; }
-    if (navigationProject===pending && filteredProjects().some(p=>p.id===pending.id)) selectProject(pending);
+    if (document.querySelector('dialog[open]') || pending.id===selectedProject?.id) { cancelNavigation();highlightProject();return; }
+    if (navigationProject===pending && projectViewport.indices.has(pending.id)) selectProject(pending, true);
   },200);
 });
 playerHost.title = 'Drag left or right to scrub the animation. Click to pause or resume playback.';

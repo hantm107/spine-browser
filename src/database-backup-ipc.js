@@ -11,12 +11,13 @@ function applyStorage(values){
   const write=entries=>{for(const [key,value] of Object.entries(entries))if(value===null)localStorage.removeItem(key);else localStorage.setItem(key,value);};
   try{write(values);}catch(error){for(const key of Object.keys(values))localStorage.removeItem(key);write(before);throw error;}
 }
-function registerDatabaseBackup({ipcMain,dialog,BrowserWindow,appendList,userData,appVersion,isImportOpen}){
+function registerDatabaseBackup({ipcMain,dialog,BrowserWindow,appendList,userData,appVersion,isImportOpen,isCleaning}){
   let busy=false;
   const libraryPage=path.join(__dirname,'index.html');
   const handler=action=>async(event,storage)=>{
     if(!isAppPage(event.sender.getURL(),libraryPage)||event.senderFrame!==event.sender.mainFrame)throw Error('Open the asset library to manage backups.');
     if(busy)throw Error('A library backup operation is already in progress.');
+    if(isCleaning?.())throw Error('Wait for import session cleanup to finish.');
     if(action==='restore'&&isImportOpen())throw Error('Close the Import animation window before restoring the library.');
     busy=true;
     try{

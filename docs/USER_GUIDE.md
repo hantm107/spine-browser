@@ -50,6 +50,14 @@ Before replacement, the app saves the current library to `library-backups/before
 
 Backups contain absolute paths and metadata; keep the actual `.spine`, exports, atlases, images, and reconstructed import working folders separately. On another computer, the files need to be available at the same paths. Missing links remain bookmarked as unavailable. Thumbnails, temporary import sessions, and window sizes are excluded. See [the backup format](LIBRARY_BACKUP.md) for the JSON structure and compatibility rules.
 
+## Clear obsolete import sessions
+
+Close the Import animation window, then choose **Import → Clear obsolete import sessions…**. Review the folder path, count and size. **Cancel** is the default. **Move to Recycle Bin** sends the approved sessions to the Windows Recycle Bin. Emptying the bin reclaims disk space.
+
+Cleanup considers only this profile’s generated import folders that have been inactive for at least 24 hours. They may include previews, temporary exports and reconstructed working projects. The app keeps the current session, saved results, working copies with detected edits, and sessions linked by the current library, Append list or automatic recovery backups. It checks again before moving folders and skips changed sessions.
+
+Other profiles, external projects and separately exported library backups may also depend on these folders. Save any working project you need elsewhere or bookmark it in this library before cleanup. A test shortcut with an isolated profile only cleans that profile.
+
 ## Import animations into another project
 
 Open **Import → Import animation…** from the app menu, or select **Import animation** in the library. The separate workspace shows Main and Import side by side, with skeleton, animation, and skin selectors and independent playback timelines.
