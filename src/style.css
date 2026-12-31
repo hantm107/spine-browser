@@ -124,8 +124,15 @@ kbd { position: absolute; right: 10px; font: 11px "Segoe UI",sans-serif; border:
 .asset-bookmark-actions { display: flex; flex-direction: column; position: absolute; top: 5px; right: 5px; }
 .asset-bookmark-actions button { padding: 0; border: none; width: 28px; height: 28px; border-radius: 7px; color: var(--dim); background: transparent; }
 .asset-bookmark-actions .icon { width: 16px; height: 16px; }
-.asset-bookmark-actions button:hover:enabled,.asset-bookmark-actions [aria-pressed=true] { color: var(--sand); background-color: var(--selected); }
-.favorite-button[aria-pressed=true] .icon { fill: var(--copper); stroke: var(--copper); }
+.asset-bookmark-actions button:hover:enabled { color: var(--sand); background-color: var(--selected); }
+/* Each action has its own color once it applies to the asset, in both views and on hover. */
+.favorite-button { --active: #ffd92e; --active-fill: var(--active); }
+.append-list-button { --active: #ff5c54; }
+.edit-asset-tags { --active: #b88cff; }
+.project-item .asset-bookmark-actions button:is([aria-pressed=true],.has-categories) { color: var(--active); background-color: color-mix(in srgb,var(--active) 20%,#20211e); }
+.asset-bookmark-actions button:is([aria-pressed=true],.has-categories) .icon { fill: var(--active-fill,color-mix(in srgb,var(--active) 35%,transparent)); }
+/* A neutral inset ring keeps focus from looking like an active state. */
+.asset-bookmark-actions button:focus-visible { outline: 1px solid var(--ink); outline-offset: -1px; }
 .asset-category-tags { display: flex; flex-wrap: wrap; gap: 4px; }
 .asset-category-tags:not(:empty) { margin-top: 6px; }
 .asset-category-tag { line-height: 16px; padding: 2px 6px; border-radius: 5px; display: block; max-width: 100%; text-overflow: ellipsis; overflow: hidden; white-space: nowrap; font-size: 11px; color: color-mix(in srgb, var(--tag-color) 65%,white); background: color-mix(in srgb, var(--tag-color) 11%,transparent); border-color: transparent; }
@@ -142,7 +149,6 @@ kbd { position: absolute; right: 10px; font: 11px "Segoe UI",sans-serif; border:
 .thumbnail-grid .project-name { font-size: 13px; }
 .thumbnail-grid .asset-bookmark-actions { top: 10px; right: 10px; }
 .thumbnail-grid .asset-bookmark-actions button { background: #20211ece; color: var(--muted); }
-.thumbnail-grid .asset-bookmark-actions button[aria-pressed=true] { color: var(--copper); }
 .thumbnail-grid .project-item:has(.use-append-source) { padding-bottom: 44px; }
 .thumbnail-grid .asset-bookmark-actions .use-append-source { background: var(--selected); color: var(--sand); }
 .thumbnail-grid .locate-project { left: 5px; }

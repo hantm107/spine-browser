@@ -337,6 +337,16 @@ async function run() {
   electron.ipcMain.removeHandler('select-folder');
   const categoryAsset=sample;
   await evaluateAsync(`await selectCategory('all');searchInput.value='';await chooseFolder(${JSON.stringify(path.dirname(sample))});const fire=createCategory('Fire VFX');const blast=createCategory('Explosions');assignCategory(fire.id,selectedProject,true);assignCategory(blast.id,selectedProject,true);`);
+  await evaluateAsync('if(!appendRecord(selectedProject))await toggleAppend(selectedProject)');
+  for (const view of ['list','grid']) {
+    await evaluate(`libraryView.value='${view}';libraryView.onchange()`);
+    await wait(250);
+    await check(`${view} active favorite, Append and tag buttons are yellow, red and purple`, `['.favorite-button','.append-list-button','.edit-asset-tags'].map(s=>getComputedStyle(projectList.querySelector('.selected '+s)).color)`, r => assert.deepEqual(r, ['rgb(255, 217, 46)','rgb(255, 92, 84)','rgb(184, 140, 255)']));
+    fs.writeFileSync(path.join(root,`.temp/card-actions-${view}.png`),(await win.webContents.capturePage()).toPNG());
+  }
+  await evaluateAsync("await toggleAppend(selectedProject);libraryView.value='list';libraryView.onchange()");
+  await wait(250);
+  await check('an asset outside the Append list has a neutral Append button', "getComputedStyle(projectList.querySelector('.selected .append-list-button')).color", r => assert.equal(r, 'rgb(170, 169, 159)'));
   await check('multiple colored category tags are integrated in an asset entry','({tags:[...document.querySelectorAll(".asset-category-tag")].map(b=>b.textContent),colors:workspace.categories.map(c=>c.color),favorite:!!workspace.favorites[selectedProject.id]})',r=>{assert.deepEqual(r.tags,['Fire VFX','Explosions']);assert.equal(new Set(r.colors).size,2);assert.equal(r.favorite,true);});
   await evaluateAsync(`await chooseFolder(${JSON.stringify(path.dirname(modernFile))});await selectCategory(workspace.categories[0].id)`);
   await until('!!activePlayer?.skeleton');
