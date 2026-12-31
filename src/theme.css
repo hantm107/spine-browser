@@ -1,0 +1,78 @@
+/* Shared desktop surfaces and controls. */
+:root {
+  color-scheme: dark;
+  --ink: #f2efe6;
+  --muted: #c1bfb4;
+  --dim: #aaa99f;
+  --copper: #e2b784;
+  --sand: #f0d6b3;
+  --sage: #b8c9b2;
+  --panel: #30322e;
+  --stage: #0d0d0d;
+  --line: #f4edd31c;
+  --hover: #f5ead111;
+  --selected: #e3b47f1c;
+  --keyline: #e3b47f66;
+  --wash: linear-gradient(112deg,#413a30 0%,#353530 32%,#2b2e2a 70%,#292c28);
+  --ease: .16s cubic-bezier(.2,.65,.3,1);
+  --pad: clamp(16px,1.65vw,32px);
+  font: 14px/1.4 "Segoe UI Variable Text","Segoe UI",sans-serif;
+  background: #1b1d1a;
+  color: var(--ink);
+  accent-color: var(--copper);
+}
+* { box-sizing: border-box; }
+[hidden] { display: none !important; }
+body,h1,h2,h3,h4,p { margin: 0; }
+body { background: var(--wash) fixed; min-height: 100vh; }
+h1,h2,h3,h4 { font-weight: 500; line-height: 1.2; }
+h1 { font-size: 25px; }
+h2 { font-size: 21px; }
+h3 { font-size: 18px; }
+.eyebrow { font-size: 11px; letter-spacing: .13em; text-transform: uppercase; font-weight: 600; color: var(--muted); }
+.brand { display: flex; align-items: center; gap: 10px; font: 22px Georgia,serif; white-space: nowrap; }
+.icon { width: 18px; height: 18px; flex: none; fill: none; stroke: currentColor; stroke-width: 1.65; stroke-linecap: round; stroke-linejoin: round; }
+.brand .icon { width: 29px; height: 29px; color: var(--copper); }
+button,input,select { font: inherit; font-size: 13px; color: inherit; border: 1px solid transparent; border-radius: 9px; min-width: 0; }
+button,select,summary,input[type=checkbox],input[type=range] { cursor: pointer; }
+button { display: inline-flex; align-items: center; justify-content: center; gap: 8px; padding: 8px 13px; background: #fff9df0a; border-color: var(--line); transition: color var(--ease),background-color var(--ease),border-color var(--ease); }
+button:hover:enabled { background-color: #f1e2bf1d; border-color: #f1e2bf44; color: var(--ink); }
+button:active:enabled { background-color: #fff9df09; }
+button.primary { background: var(--copper); border-color: transparent; color: #30271e; font-weight: 600; }
+button.primary:enabled:hover { background: var(--sand); color: #231e18; }
+button.icon-button { background: transparent; border-color: transparent; width: 34px; height: 34px; padding: 0; color: var(--muted); flex: none; }
+button:disabled,input:disabled,select:disabled { cursor: default; opacity: .48; }
+input,select { padding: 8px 10px; background: #17191566; border-color: var(--line); max-width: 100%; }
+input::placeholder { color: var(--dim); }
+select { appearance: none; background: #17191566 url("assets/chevron.svg") no-repeat right 10px center; padding-right: 30px; text-overflow: ellipsis; }
+option { background: #30332e; color: var(--ink); }
+input:not([type=range]):enabled:hover,select:enabled:hover { border-color: #f1e2bf44; }
+input[type=checkbox] { margin: 0; width: 16px; height: 16px; flex: none; }
+input[type=range] { margin: 0; padding: 0; border: 0; width: 100%; height: 18px; background: transparent; }
+/* The native range keeps keyboard/pointer behavior. Clip the thumb's shadow to the played track. */
+input[type=range] { appearance: none; --fill: var(--role,var(--copper)); }
+input[type=range]::-webkit-slider-runnable-track { height: 8px; background: #55594f; border-radius: 5px; }
+input[type=range]::-webkit-slider-thumb {
+  appearance: none;
+  height: 18px;
+  width: 13px;
+  margin-top: -5px;
+  background: color-mix(in srgb,var(--fill) 78%,white);
+  border-radius: 4px;
+  box-shadow: -2000px 0 0 1999px color-mix(in srgb,var(--fill) 77%,#524f42);
+  clip-path: polygon(-2000px 5px,0 5px,0 0,100% 0,100% 100%,0 100%,0 13px,-2000px 13px);
+}
+input[type=range] { overflow: hidden; border-radius: 4px; }
+:focus-visible { outline: 2px solid var(--copper); outline-offset: 2px; }
+::selection { background: #cfa573; color: #21211d; }
+::-webkit-scrollbar { width: 9px; height: 9px; }
+::-webkit-scrollbar-thumb { border-radius: 9px; background: #eee9d538; border: 2px solid transparent; background-clip: padding-box; }
+::-webkit-scrollbar-thumb:hover { background-color: #eee9d567; }
+::-webkit-scrollbar-corner { background-color: transparent; }
+.legacy-player,.spine-player { width: 100%; height: 100%; }
+.legacy-player { display: flex; flex-direction: column; }
+.legacy-player-canvas { width: 100%; min-height: 0; flex: 1; display: block; }
+.legacy-controls:empty { display: none; }
+@media (prefers-reduced-motion:reduce) {
+  *,*::before,*::after { transition: none !important; animation: none !important; }
+}

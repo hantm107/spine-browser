@@ -58,8 +58,17 @@ app.whenReady().then(async()=>{
   await evaluate(`document.getElementById('appendSource').value=${JSON.stringify(savedSource.project)};document.getElementById('appendSource').dispatchEvent(new Event('change'));document.getElementById('useAppendSource').click()`);
   for(let i=0;i<100;i++){if(await evaluate('!!importWorkspace.state.import&&!importWorkspace.state.busy'))break;await wait(30);}
   assert.equal(folderDialogs,0);assert.equal(await evaluate('importWorkspace.state.import.project'),savedSource.project);assert.equal(await evaluate("[...document.getElementById('appendSource').options].find(o=>o.value.endsWith('missing.spine')).disabled"),true);checks.push('Append list opens its source without a folder dialog and marks missing files');
-  fs.mkdirSync(path.join(root,'.temp'),{recursive:true});fs.writeFileSync(path.join(root,'.temp/append-source-picker.png'),(await win.webContents.capturePage()).toPNG());
-  await wait(100);
+  await wait(220); // Let the enabled Continue button finish its color transition.
+  fs.writeFileSync(path.join(root,'.temp/append-source-picker.png'),(await win.webContents.capturePage()).toPNG());
+  const aligned=await evaluate(`(()=>{
+    const a=document.getElementById('mainPreview').getBoundingClientRect();
+    const b=document.getElementById('importPreview').getBoundingClientRect();
+    const advance=document.getElementById('goToAnimations');
+    return Math.abs(a.top-b.top)<1 && Math.abs(a.width-b.width)<1 && !advance.disabled
+      && advance.getBoundingClientRect().bottom<=innerHeight && document.querySelector('[aria-current=step]').dataset.step==='1';
+  })()`);
+  assert.equal(aligned,true);
+  checks.push('Import previews align and opening both projects keeps step one active until navigation');
   assert.equal(await evaluate('document.getElementById("step2Content").disabled'),false);assert.equal(await evaluate('document.getElementById("step3Content").disabled'),true);
   await evaluate('document.getElementById("continueToSettings").click()');
   assert.equal(await evaluate('document.getElementById("review").disabled'),false);checks.push('Opening both projects unlocks selection; confirming animations unlocks names and review');
@@ -178,6 +187,8 @@ app.whenReady().then(async()=>{
   assert.ok(layout.source.x>layout.main.x+layout.main.width);assert.equal(layout.overflow,false);checks.push('Main and Import panes fit side by side without horizontal overflow');
   assert.ok(Math.abs(layout.source.width-layout.main.width)<2);checks.push('Long paths keep equal-width responsive project previews');
   win.setSize(980,900);await evaluate('document.getElementById("step2").scrollIntoView({behavior:"instant"})');await wait(120);
+  assert.equal(await evaluate('document.querySelector("[aria-current=step]").dataset.step'),'2');
+  checks.push('Import progress follows the visible section after scrolling');
   const narrow=await evaluate('({overflow:document.documentElement.scrollWidth>innerWidth,progress:[...document.querySelectorAll(".workflow-progress button")].map(b=>b.getBoundingClientRect().width),action:document.getElementById("continueToSettings").getBoundingClientRect().height})');
   assert.equal(narrow.overflow,false);assert.ok(narrow.progress.every(width=>width>100));assert.ok(narrow.action>=52);checks.push('Guided steps and prominent actions fit a 980-pixel window without horizontal overflow');
   fs.writeFileSync(path.join(root,'.temp/import-steps-narrow.png'),(await win.webContents.capturePage()).toPNG());

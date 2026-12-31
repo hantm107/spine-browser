@@ -102,6 +102,26 @@ async function run() {
     await wait(100);
     await check(`preview keeps 16:10 proportions at window width ${width}`, `(()=>{const box=document.getElementById('previewBox').getBoundingClientRect();return {width:box.width,height:box.height};})()`, r => assert.ok(Math.abs(r.width / r.height - 1.6) < 0.01));
   }
+  await check('toolbar view switch changes layout, keeps selection and exposes the active view',`(()=>{
+    const id=selectedProject.id;
+    for(const view of ['grid','list']){
+      const button=document.querySelector('[data-view='+view+']');
+      button.click();
+      if(button.getAttribute('aria-pressed')!=='true'||projectList.classList.contains('thumbnail-grid')!==(view==='grid')
+        ||projectList.querySelector('.selected')?.dataset.id!==id) return false;
+    }
+    return true;
+  })()`,r=>assert.equal(r,true));
+  await check('Ctrl+F focuses search and file details expose the grouped project',`(()=>{
+    document.dispatchEvent(new KeyboardEvent('keydown',{ctrlKey:true,key:'f',bubbles:true,cancelable:true}));
+    const focused=document.activeElement===searchInput;
+    const details=document.getElementById('relatedFiles');
+    details.querySelector('summary').click();
+    const open=details.open && document.getElementById('detailFile').textContent===selectedProject.fileName && details.querySelectorAll('button').length>=2;
+    details.open=false;
+    projectList.focus();
+    return focused && open;
+  })()`,r=>assert.equal(r,true));
   const shot = await win.webContents.capturePage();
   fs.mkdirSync(path.join(root, '.temp'), { recursive: true });
   fs.writeFileSync(path.join(root, '.temp/preview-verification.png'), shot.toPNG());
@@ -321,6 +341,12 @@ async function run() {
   await evaluateAsync(`await chooseFolder(${JSON.stringify(path.dirname(modernFile))});await selectCategory(workspace.categories[0].id)`);
   await until('!!activePlayer?.skeleton');
   await check('custom category previews an asset outside the active folder','({folder:currentFolder,path:selectedProject.fullPath,count:filteredProjects().length})',r=>{assert.equal(r.folder,path.dirname(modernFile));assert.equal(r.path,categoryAsset);assert.equal(r.count,1);});
+  await evaluate('projectList.querySelector(".selected .locate-project").click()');
+  await until('activeCategory()==="all" && !!activePlayer?.skeleton');
+  await check('locating an external category project opens its folder and selects the grouped asset',
+    '({folder:currentFolder,selected:selectedProject.id,highlight:projectList.querySelector(".selected").dataset.id})',
+    r=>assert.deepEqual(r,{folder:path.dirname(sample),selected:sample,highlight:sample}));
+  await evaluateAsync('await selectCategory(workspace.categories[0].id)');
   await evaluateAsync('editAssetCategories(selectedProject);document.querySelectorAll(".category-membership")[1].click();document.getElementById("categoryDialog").close();');
   await check('membership dialog removes only its selected category','({first:Object.keys(workspace.categories[0].assets).length,second:Object.keys(workspace.categories[1].assets).length,favorites:Object.keys(workspace.favorites).length})',r=>{assert.equal(r.first,1);assert.equal(r.second,0);assert.equal(r.favorites,1);});
   await evaluateAsync('editCategory(workspace.categories[0]);document.querySelector(".category-edit-form input").value="Flames";document.querySelector(".category-edit-form").requestSubmit();');
@@ -332,7 +358,7 @@ async function run() {
   await check('category selection color and absolute bookmarks survive reload','({name:workspace.categories[0].name,active:activeCategory(),id:workspace.categories[0].id,colors:new Set(workspace.categories.map(c=>c.color)).size,path:selectedProject.fullPath})',r=>{assert.equal(r.name,'Flames');assert.equal(r.active,r.id);assert.equal(r.colors,9);assert.equal(r.path,categoryAsset);});
   fs.writeFileSync(path.join(root,'.temp/categories-verification.png'),(await win.webContents.capturePage()).toPNG());
   await evaluateAsync('editAssetCategories(selectedProject)');
-  await check('category popup uses large toggle buttons and a red bottom Close button', `(()=>{const dialog=document.getElementById('categoryDialog'),buttons=[...dialog.querySelectorAll('.category-membership')],close=dialog.querySelector('.dialog-close');return {count:buttons.length,selected:buttons[0].getAttribute('aria-pressed'),height:buttons[0].getBoundingClientRect().height,last:close===dialog.lastElementChild,background:getComputedStyle(close).backgroundColor,checkboxes:dialog.querySelectorAll('input[type=checkbox]').length};})()`,r=>{assert.equal(r.count,9);assert.equal(r.selected,'true');assert.ok(r.height>=52);assert.equal(r.last,true);assert.equal(r.background,'rgb(184, 59, 69)');assert.equal(r.checkboxes,0);});
+  await check('category popup uses large toggles and a neutral bottom Close action', `(()=>{const dialog=document.getElementById('categoryDialog'),buttons=[...dialog.querySelectorAll('.category-membership')],close=dialog.querySelector('.dialog-close');return {count:buttons.length,selected:buttons[0].getAttribute('aria-pressed'),height:buttons[0].getBoundingClientRect().height,last:close===dialog.lastElementChild,closeHeight:close.getBoundingClientRect().height,neutral:!close.matches('.delete-category,.primary'),checkboxes:dialog.querySelectorAll('input[type=checkbox]').length};})()`,r=>{assert.equal(r.count,9);assert.equal(r.selected,'true');assert.ok(r.height>=52);assert.equal(r.last,true);assert.ok(r.closeHeight>=44 && r.neutral);assert.equal(r.checkboxes,0);});
   await wait(150);
   fs.writeFileSync(path.join(root,'.temp/category-popup-verification.png'),(await win.webContents.capturePage()).toPNG());
   await evaluate('document.querySelector("#categoryDialog .dialog-close").click()');
@@ -368,5 +394,41 @@ async function run() {
   electron.ipcMain.handle('select-folder', () => path.join(fixtures, 'not-found'));
   await evaluate('chooseFolder()');
   await check('scan failure recovers controls and reports error', `({title:previewTitle.textContent,disabled:chooseFolderBtn.disabled,selected:selectedProject})`, r => { assert.equal(r.title, 'Folder scan failed'); assert.equal(r.disabled, false); assert.equal(r.selected, null); });
+  // Backup, cleanup and the location pin use this button to detect a running scan.
+  let releaseScan;
+  const heldScan = new Promise(resolve => { releaseScan = resolve; });
+  electron.ipcMain.removeHandler('scan-library');
+  electron.ipcMain.handle('scan-library', () => heldScan);
+  await evaluate("window.heldScan=chooseFolder('Z:/held-scan');0");
+  await evaluateAsync("await selectCategory('all')");
+  await check('a running scan keeps folder controls locked and its status visible', '({disabled:chooseFolderBtn.disabled,summary:summary.textContent,list:projectList.textContent})', r => assert.deepEqual(r, {disabled:true,summary:'Scanning folder…',list:'Scanning folder…'}));
+  await evaluateAsync("await manageDatabase('export')");
+  await check('library export waits for a running scan', '({busy:databaseBusy,message:databaseMessage.textContent})', r => { assert.equal(r.busy, false); assert.match(r.message, /Wait for the folder scan/); });
+  releaseScan({projects:[],warnings:[]});
+  await evaluateAsync('await window.heldScan');
+  await check('finishing a scan unlocks folder controls', 'chooseFolderBtn.disabled', r => assert.equal(r, false));
+  // Locating a project outside the library runs its own scan.
+  let releaseLocate;
+  electron.ipcMain.removeHandler('scan-library');
+  electron.ipcMain.handle('scan-library', () => new Promise(resolve => { releaseLocate = resolve; }));
+  const startLocate = async () => {
+    releaseLocate = null;
+    await evaluate('projectList.querySelector(".selected .locate-project").click()');
+    for (let i = 0; i < 100 && !releaseLocate; i++) await wait(10);
+    assert.ok(releaseLocate, 'The pin must start a scan');
+  };
+  await evaluateAsync(`const c=createCategory('Held locate');assignCategory(c.id,${project(sample)},true);await selectCategory(c.id)`);
+  await startLocate();
+  await evaluateAsync("await manageDatabase('export')");
+  await check('locating outside the library locks folder controls and library export', '({disabled:chooseFolderBtn.disabled,busy:databaseBusy,message:databaseMessage.textContent})', r => { assert.equal(r.disabled, true); assert.equal(r.busy, false); assert.match(r.message, /Wait for the folder scan/); });
+  releaseLocate({projects:[],warnings:[]});
+  await until('!chooseFolderBtn.disabled');
+  await check('a failed locate unlocks folder controls and keeps the category open', '({name:document.getElementById("collectionName").textContent,message:categoryMessage.textContent})', r => assert.deepEqual(r, {name:'Held locate',message:'Project not found in All Assets.'}));
+  await evaluate('hasScannedFolder=false');
+  await startLocate();
+  await evaluateAsync("await selectCategory('all')");
+  releaseLocate({projects:[],warnings:[]});
+  await until('!chooseFolderBtn.disabled');
+  await check('leaving during a locate clears the scanning status afterwards', '({summary:summary.textContent,choose:!!projectList.querySelector(".empty-library button")})', r => assert.deepEqual(r, {summary:'No folder selected',choose:true}));
   await finish();
 }

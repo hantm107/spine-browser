@@ -1,7 +1,53 @@
 // UI uses the same workspace persistence and absolute-path records as Favorites.
 function activeCategory(){return favoritesOnly.checked?'favorites':workspace.category==='append'?'append':workspace.categories.find(c=>c.id===workspace.category)?.id || 'all';}
 function activeBookmarkMap(){const id=activeCategory();return id==='favorites'?workspace.favorites:id==='append'?appendBookmarks:workspace.categories.find(c=>c.id===id)?.assets;}
-async function selectCategory(id){
+async function locateInAllAssets(project) {
+  const message = document.getElementById('categoryMessage');
+  message.textContent = '';
+  if (chooseFolderBtn.disabled) {
+    message.textContent = 'Wait for the folder scan to finish, then try again.';
+    return;
+  }
+  if (project.unavailable) {
+    message.textContent = project.unavailableReason || 'This project is unavailable.';
+    return;
+  }
+  // A bookmarked export can now be grouped under a different primary file.
+  const path = assetPathKey(project.fullPath);
+  const find = projects => projects.find(p => p.id === project.id) ||
+    projects.find(p => (p.files || [p]).some(f => assetPathKey(f.fullPath) === path));
+  let target = find(allProjects);
+  if (!target) {
+    // Global categories can point outside the active library. Keep the current
+    // folder and selection intact unless the scan actually finds this file.
+    const category = categoryRequest, scan = scanRequest;
+    const current = () => category === categoryRequest && scan === scanRequest &&
+      (navigationProject || selectedProject)?.id === project.id;
+    const folder = /^[a-z]:$/i.test(project.folder) ? project.folder + '\\' : project.folder;
+    // Backup and cleanup read this button to detect a running scan.
+    chooseFolderBtn.disabled = true;
+    try {
+      const library = await window.spineApi.scanLibrary(folder);
+      if (!current()) return;
+      target = find(library.projects);
+      if (!target) throw new Error('Project not found in All Assets.');
+      setScannedFolder(folder, library);
+      hasScannedFolder = true;
+    } catch (error) {
+      if (current()) message.textContent = describeError(error);
+      return;
+    } finally {
+      // A newer folder scan owns the lock and releases it itself.
+      if (scan === scanRequest) {
+        chooseFolderBtn.disabled = false;
+        // Clear a "Scanning folder…" status shown after leaving the category.
+        if (!hasScannedFolder && !activeBookmarkMap()) refreshProjectList();
+      }
+    }
+  }
+  await selectCategory('all', target);
+}
+async function selectCategory(id, reveal = null){
   const previous=browsingCategory,request=++categoryRequest;
   if(previous!==id)rememberBrowseLocation();
   cancelNavigation();
@@ -9,30 +55,51 @@ async function selectCategory(id){
   workspace.category=id;favoritesOnly.checked=id==='favorites';
   const saved=workspace.browseLocations[id];
   const location=previous!==id&&saved&&(id!=='all'||saved.folder===currentFolder)?saved:null;
-  if(previous!==id)searchInput.value=location?.search||'';
+  if (reveal) {
+    searchInput.value = '';
+    // Reveal binary-only projects without overwriting the saved filter preference.
+    if (!includeFileType(reveal)) hideSkelCheckbox.checked = false;
+  } else if(previous!==id)searchInput.value=location?.search||'';
   saveWorkspace();renderCategories();
   if(id==='append')await refreshAppendList();
   if(id!=='all')await refreshFavorites();
   if(request!==categoryRequest)return;
   updateSummary();
   const projects=filteredProjects();
-  const project=projects.find(p=>p.id===(location?.selected||selectedProject?.id))||projects[0]||null;
+  const project=reveal||projects.find(p=>p.id===(location?.selected||selectedProject?.id))||projects[0]||null;
   const preview=selectProject(project);
-  if(previous!==id)restoreBrowseLocation(location,request);
+  if (reveal) {
+    projectViewport.reveal(projectViewport.indices.get(project.id));
+    projectList.focus({preventScroll:true});
+    rememberBrowseLocation();
+  } else if(previous!==id)restoreBrowseLocation(location,request);
   saveWorkspace();
   await preview;
 }
 function renderCategories(){
   const list=document.getElementById('categoryList');list.replaceChildren();
   const rows=[{id:'all',name:'All assets',count:allProjects.length},{id:'favorites',name:'Favorites',count:Object.keys(workspace.favorites).length},{id:'append',name:'Append list',count:Object.keys(appendBookmarks).length},...workspace.categories.map(c=>({...c,count:Object.keys(c.assets).length}))];
+  const active = rows.find(c=>c.id===activeCategory());
+  const heading = document.getElementById('collectionName');
+  heading.textContent = heading.title = active.name;
   for(const category of rows){
     const row=document.createElement('div');row.className='category-row';
     const button=document.createElement('button');button.type='button';button.className='category-choice';button.dataset.category=category.id;button.setAttribute('aria-pressed',String(activeCategory()===category.id));
     if(category.color){const dot=document.createElement('span');dot.className='category-dot';dot.style.backgroundColor=category.color;button.append(dot);}
+    else button.append(uiIcon(category.id));
+    button.title=category.name;
     const label=document.createElement('span');label.className='category-label';label.textContent=category.name;
     const count=document.createElement('small');count.textContent=String(category.count);button.append(label,count);button.onclick=()=>selectCategory(category.id);row.append(button);
     if(category.color){const edit=document.createElement('button');edit.className='edit-category';edit.textContent='…';edit.setAttribute('aria-label','Edit '+category.name);edit.onclick=()=>editCategory(category);row.append(edit);}
     list.append(row);
+    if (category.id==='append') {
+      const title=document.createElement('h2');
+      title.className='eyebrow';
+      const count=document.createElement('span');
+      count.id='categoryCount';
+      title.append('Categories',count);
+      list.append(title);
+    }
   }
   document.getElementById('categoryCount').textContent=String(workspace.categories.length);
   document.getElementById('newCategoryName').title='Each category receives its own color.';

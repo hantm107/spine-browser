@@ -53,7 +53,7 @@ module.exports = async ({ fixtures, evaluate, until, win, checks, wait }) => {
       const rect = await evaluate(`(()=>{const r=playerHost.querySelector('canvas').getBoundingClientRect();return {x:Math.round(r.x+r.width/2),y:Math.round(r.y+r.height/2),width:1,height:1};})()`);
       const image = await win.webContents.capturePage(rect); const bytes=image.toBitmap(); const actual=[bytes[2],bytes[1],bytes[0]];
       const alpha = clear?0:(128/255)*0.5;
-      const expected = [17,24,39].map((d,i)=>{
+      const expected = [13,13,13].map((d,i)=>{
         const s=[153,51,102][i]*alpha;
         return mode===0?s+d*(1-alpha):mode===1?s+d:mode===2?s*d/255+d*(1-alpha):s+d*(1-s/255);
       });

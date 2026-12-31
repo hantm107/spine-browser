@@ -6,7 +6,9 @@
   const views=Object.fromEntries(['main','import','combined'].map(role=>[role,window.createImportPreview($(role+'Preview'),$(role+'PreviewStatus'),()=>refreshTimeline(role))]));
   for(const role of ['main','import','combined']){
     const label=document.createElement('label'),select=document.createElement('select');label.textContent='Preview skin';select.id=role+'Skin';select.disabled=true;label.append(select);
-    $(role+'Preview').before(label);select.onchange=()=>{views[role].skin(select.value);if(role==='import'){resetSequences();state.overrides={};invalidate();}optionHints();};
+    if (role==='combined') $(role+'Preview').before(label);
+    else $(role+'Pane').querySelector('.source-controls').append(label);
+    select.onchange=()=>{views[role].skin(select.value);if(role==='import'){resetSequences();state.overrides={};invalidate();}optionHints();};
     const timeline=document.createElement('input');timeline.type='range';timeline.id=role+'Timeline';timeline.min=0;timeline.max=0;timeline.step='0.001';timeline.setAttribute('aria-label',role+' animation timeline');timeline.className='preview-timeline';timeline.disabled=true;
     $(role+'Preview').after(timeline);timeline.oninput=()=>views[role].seek(Number(timeline.value));
     const autoLabel=document.createElement('label'),auto=document.createElement('input');auto.type='checkbox';auto.checked=true;auto.id=role+'AutoFit';autoLabel.className='preview-auto-fit';autoLabel.append(auto,'Auto fit');auto.onchange=()=>views[role].autoFit(auto.checked);
@@ -14,6 +16,8 @@
   }
   function refreshTimeline(role){
     const value=views[role].inspect(),duration=views[role].duration(),timeline=$(role+'Timeline');
+    const play=$(role+'Play'), action=value?.paused?'Play':'Pause';
+    if (play.textContent!==action) play.textContent=action;
     $(role+'Fit').disabled=!value?.bones;
     timeline.disabled=!duration;
     timeline.max=duration;
@@ -32,7 +36,7 @@
       appendSources=records;const select=$('appendSource');select.replaceChildren(new Option('Choose a saved source',''));
       for(const record of records){const option=new Option(`${record.fileName} — ${record.folder}${record.unavailable?' (unavailable)':!record.imagesAvailable?' (images folder missing)':''}`,record.fullPath);option.disabled=!!record.unavailable||!record.imagesAvailable;select.add(option);}
       if(records.some(r=>r.fullPath===selected))select.value=selected;
-      $('appendSourceMessage').textContent=records.length?`${records.length} saved source${records.length===1?'':'s'} available across folders.`:'Save sources from the library with Append +, or add the current Import project here.';
+      $('appendSourceMessage').textContent=records.length?`${records.length} saved source${records.length===1?'':'s'} available across folders.`:'Use the stack icon on a library card or add the current Import project here.';
       update();
     }catch(error){$('appendSourceMessage').textContent='Append list could not be loaded: '+error.message;}
   }
@@ -79,16 +83,17 @@
   function updateWorkflow(){
     const projects=!!(state.main&&state.import),selection=projects&&state.selectionConfirmed&&!!state.selectedAnimations.length,review=!!(state.plan||state.result),preview=state.previewReady||!!state.result;
     const enabled=[true,projects,selection,review,preview],complete=[projects,selection,review,preview,!!state.result];
-    const current=complete.findIndex(done=>!done)+1||5;
+    const next=complete.findIndex(done=>!done)+1||5;
     const lockedHints=['','Open both projects first','Complete step 2 first','Complete step 3 first','Complete step 4 first'];
     for(let n=1;n<=5;n++){
       const section=$('step'+n),content=$('step'+n+'Content'),locked=!enabled[n-1],button=document.querySelector(`.workflow-progress [data-step="${n}"]`);
-      section.classList.toggle('is-locked',locked);section.classList.toggle('is-complete',complete[n-1]);section.classList.toggle('is-current',n===current);
+      section.classList.toggle('is-locked',locked);section.classList.toggle('is-complete',complete[n-1]);
       content.disabled=locked||state.busy;content.inert=locked||state.busy;
-      $('step'+n+'State').textContent=locked?lockedHints[n-1]:complete[n-1]?(n===5?'Saved':'Complete'):state.busy?'Working…':'Current step';
+      $('step'+n+'State').textContent=locked?lockedHints[n-1]:complete[n-1]?(n===5?'Saved':'Complete'):state.busy && n===next?'Working…':'Ready';
       button.disabled=locked||state.busy;button.classList.toggle('is-complete',complete[n-1]);
-      if(n===current)button.setAttribute('aria-current','step');else button.removeAttribute('aria-current');
+
     }
+    scheduleStepIndicator();
     $('goToAnimations').disabled=!projects||state.busy;
     $('continueToSettings').disabled=!projects||!state.selectedAnimations.length||state.busy;
     $('goToPreview').disabled=!state.plan||state.busy;$('goToSave').disabled=!state.previewReady||state.busy;
@@ -98,6 +103,23 @@
     $('saveSummary').textContent=output?`${names.length||1} animation${names.length===1?'':'s'} · ${$('appendToMain').checked?'New project beside Main':'Separate output folder'}${output.imageFolder?' · images/'+output.imageFolder+'/':''}.`:'Preview the reviewed merge before saving.';
     $('combinedPlay').disabled=!state.previewReady||state.busy;
   }
+  // Progress reflects the visible task. Completing a step only unlocks the next one.
+  let indicatorFrame;
+  function scheduleStepIndicator() {
+    if (indicatorFrame) return;
+    indicatorFrame=requestAnimationFrame(()=>{
+      indicatorFrame=null;
+      const steps=[...document.querySelectorAll('.workflow-step:not(.is-locked)')];
+      const bottom=scrollY>0 && scrollY+innerHeight>=document.documentElement.scrollHeight-1;
+      const visible=bottom ? steps.at(-1) : steps.findLast(s=>s.getBoundingClientRect().top<=innerHeight*.4) || steps[0];
+      for (const button of document.querySelectorAll('.workflow-progress button')) {
+        if ($('step'+button.dataset.step)===visible) button.setAttribute('aria-current','step');
+        else button.removeAttribute('aria-current');
+      }
+    });
+  }
+  window.addEventListener('scroll',scheduleStepIndicator,{passive:true});
+  window.addEventListener('resize',scheduleStepIndicator);
   function goToStep(n){const button=document.querySelector(`.workflow-progress [data-step="${n}"]`);if(button.disabled)return;$('step'+n).scrollIntoView({block:'start',behavior:matchMedia('(prefers-reduced-motion: reduce)').matches?'instant':'smooth'});$('step'+n+'Title').focus({preventScroll:true});}
   document.querySelectorAll('.workflow-progress button').forEach(button=>button.onclick=()=>goToStep(Number(button.dataset.step)));
   $('goToAnimations').onclick=()=>goToStep(2);
@@ -160,7 +182,9 @@
     state[role]=project;state.overrides={};$('mappingTable').hidden=true;invalidate();
     $(role+'Path').textContent=project.project;$(role+'Version').textContent=`Spine ${project.version} · ${project.skeletons.length} skeleton${project.skeletons.length===1?'':'s'}`;
     $(role+'Choices').replaceChildren();fill($(role+'Skeleton'),project.skeletons.map(s=>s.name));animations(role);
-    if(project.warnings.length)status(project.warnings.join(' '));
+    status(project.warnings.length ? project.warnings.join(' ') :
+      state.main && state.import ? 'Choose the animations to bring into Main.' :
+      'Open the '+(state.main?'Import':'Main')+' project to continue.');
     update();await preview(role);
   }
   async function open(role,file){

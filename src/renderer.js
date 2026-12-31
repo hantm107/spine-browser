@@ -37,10 +37,10 @@ document.getElementById('restoreDatabaseBtn').onclick=()=>manageDatabase('restor
 let appendBookmarks={},appendRefresh=0;
 const appendIdsByPath = new Map();
 const appendPending=new Set();
-const appendPathKey=file=>/^[a-z]:/i.test(file||'')?file.replace(/\\/g,'/').toLowerCase():(file||'').replace(/\\/g,'/');
+const assetPathKey=file=>/^[a-z]:/i.test(file||'')?file.replace(/\\/g,'/').toLowerCase():(file||'').replace(/\\/g,'/');
 function appendSourcePath(project){return (project.files||[]).find(f=>/\.spine$/i.test(f.fullPath))?.fullPath||project.fullPath;}
 function appendRecord(project){
-  const id = appendIdsByPath.get(appendPathKey(appendSourcePath(project)));
+  const id = appendIdsByPath.get(assetPathKey(appendSourcePath(project)));
   return id && appendBookmarks[id];
 }
 async function refreshAppendList(){
@@ -49,13 +49,13 @@ async function refreshAppendList(){
     const records=await window.spineApi.getAppendList();if(request!==appendRefresh)return;
     appendBookmarks=Object.fromEntries(records.map(p=>[p.id,p]));
     appendIdsByPath.clear();
-    for(const record of records)appendIdsByPath.set(appendPathKey(record.fullPath),record.id);
+    for(const record of records)appendIdsByPath.set(assetPathKey(record.fullPath),record.id);
     renderCategories();
     if(activeCategory()==='append')refreshProjectList();else renderProjectList(filteredProjects());
   }catch(error){document.getElementById('categoryMessage').textContent='Append list: '+describeError(error);}
 }
 async function toggleAppend(project){
-  const file=appendRecord(project)?.fullPath||appendSourcePath(project),key=appendPathKey(file);if(appendPending.has(key))return;
+  const file=appendRecord(project)?.fullPath||appendSourcePath(project),key=assetPathKey(file);if(appendPending.has(key))return;
   appendPending.add(key);
   try{await window.spineApi.setAppendList(file,!appendRecord(project));await refreshAppendList();}
   catch(error){document.getElementById('categoryMessage').textContent='Append list: '+describeError(error);}
@@ -154,6 +154,7 @@ function formatFileSize(bytes) {
 function assignPreviewText(title, message) {
   previewTitle.textContent = title;
   previewText.textContent = message;
+  previewText.title = message;
 }
 
 function describeError(error) {
@@ -177,7 +178,7 @@ function disposePlayer() {
 function clearPreview() {
   previewRequest++;
   disposePlayer();
-  assignPreviewText('No file selected', 'Select a Spine project to start playback.');
+  assignPreviewText('No project selected', 'Select a project to preview its animations.');
 }
 
 function filteredProjects() {
@@ -194,12 +195,15 @@ function includeFileType(project) {
 
 function updateSummary() {
   renderCategories();
-  if (!hasScannedFolder && !activeBookmarkMap()) return;
+  if (!hasScannedFolder && !activeBookmarkMap()) {
+    summary.textContent=chooseFolderBtn.disabled?'Scanning folder…':'No folder selected';
+    return;
+  }
   const count = filteredProjects().length;
-  const category=workspace.categories.find(c=>c.id===activeCategory());
-  if(activeCategory()==='append'){summary.textContent=`${count} of ${Object.keys(appendBookmarks).length} Append list sources shown`;return;}
-  if(category){summary.textContent=count+' of '+Object.keys(category.assets).length+' in '+category.name;return;}
-  summary.textContent = favoritesOnly.checked ? `${count} of ${favoriteProjects().length} global favorites shown` : count + ' of ' + allProjects.length + ' assets shown' + (scanWarnings.length ? ' - ' + scanWarnings.length + ' paths skipped' : '');
+  const bookmarks = activeBookmarkMap();
+  const total = bookmarks ? Object.keys(bookmarks).length : allProjects.length;
+  summary.textContent = (count === total ? count : count+' of '+total) + (total===1?' asset':' assets')
+    + (!bookmarks && scanWarnings.length ? ' · '+scanWarnings.length+' skipped' : '');
 }
 
 function cacheThumbnail(key, uri) {
@@ -234,6 +238,11 @@ const projectViewport = new LibraryViewport(projectList, mountCards);
 function renderProjectList(projects) {
   projectViewport.setProjects(projects, libraryView.value === 'grid');
 }
+function compactProjectPath(project) {
+  const fullPath = project.fullPath || project.folder || '';
+  const parts = fullPath.split(/[\\/]+/).filter(Boolean);
+  return parts.length > 3 ? `…\\${parts.slice(-3).join('\\')}` : fullPath;
+}
 function highlightProject() {
   const id = (navigationProject || selectedProject)?.id;
   const next = projectCardCache.get(activeCategory()+'\n'+id)?.item;
@@ -248,6 +257,7 @@ function highlightProject() {
 }
 function mountCards(projects, start, refresh = true) {
   const cards = [], collection = activeCategory();
+  const customCategory = workspace.categories.some(c => c.id === collection);
   for (const project of projects) {
     const cacheKey=collection+'\n'+project.id;
     let cached=projectCardCache.get(cacheKey),item=cached?.item;
@@ -266,23 +276,42 @@ function mountCards(projects, start, refresh = true) {
     const name = document.createElement('div'), folder = document.createElement('div');
     name.className = 'project-name'; folder.className = 'project-folder';
     name.textContent = project.fileName || project.name;name.title=name.textContent;
-    folder.textContent = project.folder;
+    const directory=document.createElement('span');
+    const path=document.createElement('bdi');
+    path.textContent=compactProjectPath(project);
+    directory.append(path);
+    directory.className='directory';
+    folder.append(directory);
     folder.title = project.fullPath || project.folder;
-    if(project.unavailable){const unavailable=document.createElement('span');unavailable.className='unavailable';unavailable.textContent='Unavailable - '+(project.unavailableReason || 'File missing');folder.append(document.createElement('br'),unavailable);}
-    const image=document.createElement('img');image.className='asset-thumbnail';image.alt='';image.loading='lazy';
+    if(project.unavailable){const unavailable=document.createElement('span');unavailable.className='unavailable';unavailable.textContent='Unavailable - '+(project.unavailableReason || 'File missing');folder.append(unavailable);}
+    const image = document.createElement('img');
+    image.className='asset-thumbnail';
+    image.alt='';
+    image.loading='lazy';
     const text=document.createElement('div');text.className='asset-text';text.append(name,folder);
     const formats=document.createElement('small');formats.textContent=(project.files || [project]).map(f=>f.fileName?.split('.').pop()).filter(Boolean).join(' - ');text.append(formats,assetCategoryTags(project));
-    const favorite=document.createElement('button');favorite.className='favorite-button';favorite.textContent=workspace.favorites[project.id]?'\u2605':'\u2606';favorite.title='Toggle favorite';favorite.setAttribute('aria-label','Favorite '+project.name);favorite.setAttribute('aria-pressed',String(!!workspace.favorites[project.id]));
+    const favorite=document.createElement('button');favorite.className='favorite-button';favorite.append(uiIcon('favorites'));favorite.title='Toggle favorite';favorite.setAttribute('aria-label','Favorite '+project.name);favorite.setAttribute('aria-pressed',String(!!workspace.favorites[project.id]));
     favorite.onclick=event=>{event.stopPropagation();if(workspace.favorites[project.id])delete workspace.favorites[project.id];else workspace.favorites[project.id]=bookmark(project);saveWorkspace();refreshProjectList();};
     const actions=document.createElement('div');actions.className='asset-bookmark-actions';
-    const tags=document.createElement('button');tags.className='edit-asset-tags';tags.textContent='Tags';tags.setAttribute('aria-label','Assign categories to '+project.name);tags.onclick=event=>{event.stopPropagation();editAssetCategories(project);};
-    const appended=!!appendRecord(project),append=document.createElement('button');append.className='append-list-button';append.textContent=appended?'In Append':'Append +';append.setAttribute('aria-label',(appended?'Remove from':'Add to')+' Append list: '+project.name);append.setAttribute('aria-pressed',String(appended));
+    const tags=document.createElement('button');tags.className='edit-asset-tags';tags.append(uiIcon('tag'));tags.title='Assign categories';tags.setAttribute('aria-label','Assign categories to '+project.name);tags.onclick=event=>{event.stopPropagation();editAssetCategories(project);};
+    const appended=!!appendRecord(project),append=document.createElement('button');append.className='append-list-button';append.append(uiIcon('append'));append.title=appended?'Remove from Append list':'Add to Append list';append.setAttribute('aria-label',(appended?'Remove from':'Add to')+' Append list: '+project.name);append.setAttribute('aria-pressed',String(appended));
     append.onclick=event=>{event.stopPropagation();toggleAppend(project);};
     actions.append(favorite,append,tags);
     if(activeCategory()==='append'){
       const use=document.createElement('button');use.className='use-append-source';use.textContent='Import animation';use.disabled=!!project.unavailable||project.imagesAvailable===false;use.title=project.imagesAvailable===false?'This source needs an images folder beside its project.':'Open this source in the Import workspace';use.onclick=event=>{event.stopPropagation();useAppendSource(project);};actions.append(use);
     }
-    item.append(image,text,actions);
+    const thumbnailBox=document.createElement('div');
+    thumbnailBox.className='thumbnail-box';
+    thumbnailBox.append(image);
+    item.append(thumbnailBox,text,actions);
+    if (customCategory) {
+      const pin = document.getElementById('locateProjectTemplate').content.firstElementChild.cloneNode(true);
+      pin.onclick = event => {
+        event.stopPropagation();
+        locateInAllAssets(project);
+      };
+      item.append(pin);
+    }
     item.addEventListener('click', () => { selectProject(project, true); projectList.focus({preventScroll:true}); });
     cached={revision,item};
     }
@@ -299,8 +328,24 @@ function mountCards(projects, start, refresh = true) {
   }
   if (!projects.length) {
     const empty = document.createElement('li');
-    empty.className = 'project-item';
-    empty.textContent = activeCategory()==='append'?(searchInput.value.trim()?'No matching Append list sources':'Append list is empty. Add sources with Append +.'):activeBookmarkMap() ? (searchInput.value.trim()?'No matching bookmarks':'No bookmarked assets in this category') : allProjects.length ? 'No matching files' : 'No Spine files found';
+    empty.className = 'empty-library';
+    if (activeBookmarkMap()) {
+      if (searchInput.value.trim()) empty.textContent='No matching bookmarks';
+      else if (collection==='append') empty.textContent='Use the stack icon on a project to add it to the Append list.';
+      else if (collection==='favorites') empty.textContent='Use the star on a project to add it to Favorites.';
+      else empty.textContent='Use the tag icon on a project to add it to this category.';
+    } else if (chooseFolderBtn.disabled && !hasScannedFolder) {
+      empty.textContent='Scanning folder…';
+    } else if (!hasScannedFolder) {
+      const open=document.createElement('button');
+      open.className='primary';
+      open.textContent='Choose folder';
+      open.onclick=()=>chooseFolder();
+      empty.append('Browse Spine projects from a local folder.',open);
+    } else {
+      empty.textContent=allProjects.length?'No matching files':'No Spine files found';
+    }
+    empty.prepend(uiIcon('folder'));
     cards.push(empty);
   }
   // Keep overlapping rows in place so focus, button presses and images survive scrolling.
@@ -329,8 +374,13 @@ function updateDetailPanel(project) {
     button.onclick=()=>selectProject({...project,...file,id:project.id,files:project.files,thumbnailKey:project.thumbnailKey});related.append(button);
   }
   const heading = document.createElement('h1'), description = document.createElement('p');
-  heading.textContent = project?.name || 'Spine Browser';
-  description.textContent = project?.relativePath || 'Select a folder to begin.';
+  heading.textContent = project?.name || 'Preview';
+  heading.title = heading.textContent;
+  document.getElementById('relatedFiles').hidden = !project;
+  description.textContent = project?.relativePath || '';
+  description.hidden = !project;
+  document.querySelector('.actions').hidden = !project;
+  description.title = project?.fullPath || description.textContent;
   projectHeader.replaceChildren(heading, description);
   openExplorerBtn.disabled = !project;
   openSpineBtn.disabled = !project;
@@ -391,7 +441,9 @@ async function setupPreview(project) {
       const displayVersion = version.inferredLegacy ? '2.x (unversioned JSON; 2.1 compatibility)' : version.fileVersion;
       const exportNote = version.fileVersion === '3.8.75' ? ' · Legacy export: best-effort preview' : '';
       const fallbackNote=assets.fallbackReason?' · '+assets.fallbackReason:'';
-      playbackControls=window.attachPlaybackControls(player,project,workspace,saveWorkspace,chosen=>assignPreviewText(project.name,'Playing: '+chosen+' - Spine '+displayVersion+exportNote+fallbackNote));
+      playbackControls=window.attachPlaybackControls(player,project,workspace,saveWorkspace,(chosen,paused)=>{
+        assignPreviewText(project.name,(paused?'Paused: ':'Playing: ')+chosen+' · Spine '+displayVersion+exportNote+fallbackNote);
+      });
       animation=(player.animationState.getCurrent?.(0)||player.animationState.getTrack?.(0))?.animation.name || animation;
       scheduleThumbnail(project,player,current);
       assignPreviewText(project.name, (animation ? `Playing: ${animation} · Spine ${displayVersion}` : `Preview loaded · Spine ${displayVersion} · No animations`)+exportNote+fallbackNote);
@@ -407,7 +459,7 @@ async function setupPreview(project) {
       await player.ready;
     } else {
       playerOptions = { ...options,
-        showControls: false, showLoading: true, backgroundColor: '#111827', alpha: false, premultipliedAlpha: true, defaultMix: 0.2,
+        showControls: false, showLoading: true, backgroundColor: '#0d0d0d', alpha: false, premultipliedAlpha: true, defaultMix: 0.2,
         success: player => success(player), error };
       activePlayer = window.SpinePreviewAssets.createPlayer(runtime, playerHost, playerOptions);
     }
@@ -426,6 +478,15 @@ async function selectProject(project, keepList = false) {
   await setupPreview(project);
 }
 
+function setScannedFolder(folder, { projects, warnings }) {
+  currentFolder=folder;
+  workspace.recent=[folder,...workspace.recent.filter(f=>f!==folder)].slice(0,10);renderRecentFolders();
+  allProjects = projects;
+  for(const collection of [workspace.favorites,...workspace.categories.map(c=>c.assets)])for(const project of projects)if(collection[project.id])collection[project.id]=bookmark(project);
+  scanWarnings = warnings;
+  summary.title = warnings.map(w => `${w.path}: ${w.message}`).join('\n');
+}
+
 async function chooseFolder(folderOverride) {
   const restoreSelection=workspace.selected, restoreScroll=workspace.scroll || 0;
   const restoreLocation=workspace.browseLocations[browsingCategory],restoreCategoryRequest=categoryRequest;
@@ -439,18 +500,13 @@ async function chooseFolder(folderOverride) {
     hasScannedFolder = false;
     allProjects = [];
     await selectProject(null);
-    const { projects, warnings } = await window.spineApi.scanLibrary(folder);
+    const library = await window.spineApi.scanLibrary(folder);
     if (request !== scanRequest) return;
-    currentFolder=folder;
-    workspace.recent=[folder,...workspace.recent.filter(f=>f!==folder)].slice(0,10);renderRecentFolders();
-    allProjects = projects;
-    for(const collection of [workspace.favorites,...workspace.categories.map(c=>c.assets)])for(const project of projects)if(collection[project.id])collection[project.id]=bookmark(project);
+    setScannedFolder(folder, library);
     await refreshFavorites();
     if(request!==scanRequest)return;
-    scanWarnings = warnings;
     hasScannedFolder = true;
     updateSummary();
-    summary.title = warnings.map(w => `${w.path}: ${w.message}`).join('\n');
     await selectProject(filteredProjects().find(p=>p.id===restoreSelection) || filteredProjects()[0] || null);
     if(restoreCategoryRequest===categoryRequest)restoreBrowseLocation(restoreLocation?.folder===folder?restoreLocation:{scroll:restoreScroll},restoreCategoryRequest);
     saveWorkspace();
@@ -479,7 +535,23 @@ hideSkelCheckbox.addEventListener('change', () => {
 });
 chooseFolderBtn.addEventListener('click',()=>chooseFolder());
 favoritesOnly.onchange=()=>selectCategory(favoritesOnly.checked?'favorites':'all');
-libraryView.onchange=()=>{cancelNavigation();renderProjectList(filteredProjects());saveWorkspace();};
+const viewButtons = document.querySelectorAll('[data-view]');
+function syncViewButtons() {
+  for (const button of viewButtons) button.setAttribute('aria-pressed',String(button.dataset.view===libraryView.value));
+}
+for (const button of viewButtons) button.onclick=()=>{
+  libraryView.value=button.dataset.view;
+  libraryView.dispatchEvent(new Event('change'));
+};
+syncViewButtons();
+libraryView.onchange=()=>{cancelNavigation();syncViewButtons();renderProjectList(filteredProjects());saveWorkspace();};
+document.addEventListener('keydown',event=>{
+  if (event.ctrlKey && event.key.toLowerCase()==='f' && !document.querySelector('dialog[open]')) {
+    event.preventDefault();
+    searchInput.focus();
+    searchInput.select();
+  }
+});
 recentFolders.onchange=()=>{if(recentFolders.value)chooseFolder(recentFolders.value);};
 document.getElementById('rescanBtn').onclick=()=>{if(currentFolder)chooseFolder(currentFolder);};
 window.addEventListener('beforeunload',()=>{rememberBrowseLocation();saveWorkspace();});

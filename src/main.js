@@ -23,7 +23,7 @@ function openImportWindow(source) {
   if(databaseBackup?.isBusy() || cleanup?.isBusy())return;
   if(typeof source==='string')pendingAppendSource=source;
   if(importWindow && !importWindow.isDestroyed()) { importWindow.focus();if(pendingAppendSource)importWindow.webContents.send('import-append-source-ready');return; }
-  importWindow = new BrowserWindow({title:'Animation Import — Spine Browser',icon:APP_ICON,
+  importWindow = new BrowserWindow({title:'Animation Import — Spine Browser',icon:APP_ICON,backgroundColor:'#292b27',
     ...windowState.options('import',{width:1480,height:960,minWidth:1100,minHeight:740},screen.getPrimaryDisplay().workAreaSize),
     webPreferences:{preload:path.join(__dirname,'preload.js'),contextIsolation:true,nodeIntegration:false}});
   windowState.track(importWindow,'import');
@@ -33,7 +33,7 @@ function openImportWindow(source) {
 
 function createWindow() {
   const win = new BrowserWindow({
-    icon: APP_ICON,
+    icon: APP_ICON, backgroundColor:'#292b27',
     ...windowState.options('main',{width:1200,height:850,minWidth:980,minHeight:640},screen.getPrimaryDisplay().workAreaSize),
     webPreferences: { preload: path.join(__dirname, 'preload.js'), contextIsolation: true, nodeIntegration: false },
   });

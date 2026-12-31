@@ -31,17 +31,44 @@ window.attachPlaybackControls = function(player, project, preferences, save, sta
     status(name);
     if(remember){preferences.animations ||= {};preferences.animations[project.id]=name;save();}
   }
-  for(const animation of player.skeleton.data.animations) buttons.set(animation.name,button(animation.name,()=>choose(animation.name),animations));
+  const clips=player.skeleton.data.animations;
+  const heading=document.createElement('h2');
+  heading.className='clip-heading';
+  heading.textContent='Animations';
+  const count=document.createElement('span');
+  count.textContent=clips.length;
+  heading.append(count);
+  animations.before(heading);
+  for(const animation of clips) {
+    const clip=button(animation.name,()=>choose(animation.name),animations);
+    clip.setAttribute('aria-pressed','false');
+    clip.title=animation.name;
+    clip.dataset.duration=(animation.duration || 0).toFixed(2)+' s';
+    const label=document.createElement('span');
+    label.textContent=animation.name;
+    clip.replaceChildren(uiIcon('film'), label, uiIcon('check'));
+    buttons.set(animation.name,clip);
+  }
   const transport=document.createElement('div');transport.className='transport';host.append(transport);
-  const pause=button('Pause',()=>{player.paused=!player.paused;},transport);pause.id='playPauseBtn';
-  button('Restart',()=>{seek(0);player.paused=false;},transport).id='restartBtn';
+  const control=(id,icon,label,action)=>{
+    const b=button('',action,transport);
+    b.className='icon-button';
+    b.id=id;
+    b.title=label;
+    b.setAttribute('aria-label',label);
+    b.append(uiIcon(icon));
+    return b;
+  };
   const fps = Number(player.skeleton.data.fps) || 30;
-  button('−1 frame',()=>{player.paused=true;seek(position()-1/fps);},transport).id='previousFrameBtn';
-  button('+1 frame',()=>{player.paused=true;seek(position()+1/fps);},transport).id='nextFrameBtn';
+  control('restartBtn','restart','Restart',()=>{seek(0);player.paused=false;});
+  control('previousFrameBtn','previous','Previous frame',()=>{player.paused=true;seek(position()-1/fps);});
+  const pause=control('playPauseBtn','pause','Pause',()=>{player.paused=!player.paused;});
+  pause.append(uiIcon('play'));
+  control('nextFrameBtn','next','Next frame',()=>{player.paused=true;seek(position()+1/fps);});
   const mode=document.createElement('select');mode.id='loopMode';mode.setAttribute('aria-label','Playback mode');
   for(const [value,label]of [['loop','Loop'],['once','Play once']]){const o=new Option(label,value);mode.add(o);}mode.value=loop?'loop':'once';
   mode.onchange=()=>{loop=mode.value==='loop';if(track())track().loop=loop;preferences.loop=loop;save();update();};transport.append(mode);
-  const speedLabel=document.createElement('label');speedLabel.textContent='Speed: ';
+  const speedLabel=document.createElement('label');speedLabel.title='Playback speed';
   const speed=document.createElement('select');speed.id='playbackSpeed';speed.setAttribute('aria-label','Playback speed');
   for(const n of [0.25,0.5,1,1.5,2])speed.add(new Option(`${n}×`,String(n)));
   player.speed=[0.25,0.5,1,1.5,2].includes(preferences.speed)?preferences.speed:1;speed.value=String(player.speed);
@@ -79,7 +106,8 @@ window.attachPlaybackControls = function(player, project, preferences, save, sta
   }
   const previewEvents={pointerdown:pointerDown,pointermove:pointerMove,pointerup:pointerEnd,pointercancel:pointerEnd,lostpointercapture:pointerEnd,click:previewClick};
   if(canvas)for(const [name,handler]of Object.entries(previewEvents))canvas.addEventListener(name,handler,true);
-  const capture=button('Update thumbnail',()=>window.captureSelectedThumbnail?.());capture.id='captureThumbnailBtn';
+  control('captureThumbnailBtn','camera','Update thumbnail',()=>window.captureSelectedThumbnail?.());
+  host.prepend(timeline,time,transport);
   const remembered=preferences.animations?.[project.id];if(buttons.has(remembered))choose(remembered,false);
   else if(track()){track().loop=loop;const b=buttons.get(track().animation.name);b?.classList.add('active');b?.setAttribute('aria-pressed','true');}
   function update(){
@@ -88,7 +116,13 @@ window.attachPlaybackControls = function(player, project, preferences, save, sta
     if(!loop && length>0 && elapsed>=length && !player.paused){player.paused=true;seek(length);}
     timeline.max=String(length);timeline.value=String(loop&&length>0?elapsed%length:Math.min(elapsed,length));timeline.disabled=!length;
     time.textContent=`${Number(timeline.value).toFixed(2)} / ${length.toFixed(2)} s · ${fps} fps`;
-    pause.textContent=player.paused?'Play':'Pause';
+    const action=player.paused?'Play':'Pause';
+    if(pause.title!==action) {
+      const clip=track()?.animation.name;
+      if (clip) status(clip,player.paused);
+      pause.title=action;
+      pause.setAttribute('aria-label',action);
+    }
   }
   player.onPreviewFrame=update;
   update();

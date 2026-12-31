@@ -113,7 +113,7 @@
           await player.ready;
         } else {
           await new Promise((resolve,reject)=>{
-            player=window.SpinePreviewAssets.createPlayer(runtime,host,{...options,animation:chosen,skin:skin||undefined,showControls:false,showLoading:false,alpha:false,backgroundColor:'#0b1120',premultipliedAlpha:true,success:p=>{success(p);resolve();},error:(p,message)=>{error(p,message);reject(Error(message));}});
+            player=window.SpinePreviewAssets.createPlayer(runtime,host,{...options,animation:chosen,skin:skin||undefined,showControls:false,showLoading:false,alpha:false,backgroundColor:'#0d0d0d',premultipliedAlpha:true,success:p=>{success(p);resolve();},error:(p,message)=>{error(p,message);reject(Error(message));}});
           });
         }
       }catch(error){if(current())status.textContent=error.message;throw error;}

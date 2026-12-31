@@ -113,4 +113,56 @@ async function run(win){
    return card.matches('.selected')&&card.querySelector('.favorite-button').getAttribute('aria-pressed')==='true'
      &&card.querySelector('.asset-category-tag').textContent==='Large collection';
  })()`,r=>assert.equal(r,true));
+ for(const id of ['favorites','append','all']){
+   await evaluate(`selectCategory('${id}')`);
+   await check(`no location pin in ${id}`,'!!projectList.querySelector(".locate-project")',r=>assert.equal(r,false));
+ }
+ for(const view of ['list','grid']){
+   await evaluate(`(async()=>{
+     libraryView.value='${view}';libraryView.onchange();
+     searchInput.value='project-12';searchInput.dispatchEvent(new Event('input'));
+     await selectCategory('${largeCategory}');
+     searchInput.value='long-effect';searchInput.dispatchEvent(new Event('input'));
+     cardAt(19).click();arrow('ArrowRight');
+   })()`);
+   await check(`${view} only the highlighted category card has a visible lower-left pin`,`(()=>{
+     const card=cardAt(${tagged.i}),box=card.getBoundingClientRect();
+     const pins=[...projectList.querySelectorAll('.locate-project')].filter(p=>p.checkVisibility());
+     const pin=pins[0],rect=pin.getBoundingClientRect();
+     return pins.length===1 && card.matches('.selected') && card.contains(pin) && pin.title==='Locate in All Assets'
+       && rect.left-box.left<24 && box.bottom-rect.bottom<10 && rect.top>=card.querySelector('img').getBoundingClientRect().bottom
+       && pin.contains(document.elementFromPoint(rect.left+12,rect.top+12));
+   })()`,r=>assert.equal(r,true));
+   await evaluate('projectList.querySelector(".selected .locate-project").click()');await frames();
+   await check(`${view} locate overrides the saved search and reveals the selected offscreen asset`,`(()=>{
+     const card=cardAt(${tagged.i}),rect=card.getBoundingClientRect(),box=projectList.getBoundingClientRect();
+     return activeCategory()==='all' && !searchInput.value && projectViewport.virtual && document.activeElement===projectList
+       && selectedProject.id===card.dataset.id && card.matches('.selected') && rect.top>=box.top-1 && rect.bottom<=box.bottom+1;
+   })()`,r=>assert.equal(r,true));
+   await evaluate(`selectCategory('${largeCategory}')`);
+   await check(`${view} returning to the category restores its selection and search`,
+     `selectedProject.id===allProjects[${tagged.i}].id && searchInput.value==='long-effect'`,r=>assert.equal(r,true));
+   await evaluate("selectCategory('all')");
+ }
+ const binary=path.join(folder,'single.skel');
+ fs.writeFileSync(binary,'binary-only fixture');
+ await evaluate(`(async()=>{
+   await chooseFolder(currentFolder);
+   const c=createCategory('Binary');
+   assignCategory(c.id,allProjects.find(p=>p.fileName==='single.skel'),true);
+   hideSkelCheckbox.click();
+   await selectCategory(c.id);
+   projectList.querySelector('.selected .locate-project').click();
+ })()`);
+ await check('locating a hidden binary shows it without changing the saved filter preference',
+   `activeCategory()==='all' && !hideSkelCheckbox.checked && localStorage.hideSkelFiles==='true'
+     && projectList.querySelector('.selected').dataset.id===${JSON.stringify(binary)}`,r=>assert.equal(r,true));
+ fs.renameSync(binary,binary+'.moved');
+ await evaluate(`(async()=>{
+   await selectCategory(workspace.categories.at(-1).id);
+   projectList.querySelector('.selected .locate-project').click();
+ })()`);
+ await check('locating a missing file leaves the category open and explains the problem',
+   `activeCategory()===workspace.categories.at(-1).id && document.getElementById('categoryMessage').textContent.includes('moved')`,
+   r=>assert.equal(r,true));
 }

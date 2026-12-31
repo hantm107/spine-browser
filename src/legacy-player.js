@@ -156,7 +156,7 @@ class LegacySpinePlayer {
       if (this.canvas.height !== renderHeight) this.canvas.height = renderHeight;
       const gl = this.context.gl, camera = this.sceneRenderer.camera, bounds = this.bounds;
       gl.viewport(0, 0, this.canvas.width, this.canvas.height);
-      gl.clearColor(17 / 255, 24 / 255, 39 / 255, 1);
+      gl.clearColor(13 / 255, 13 / 255, 13 / 255, 1);
       gl.clear(gl.COLOR_BUFFER_BIT);
       const scale = Math.max(bounds.width / width, bounds.height / height);
       camera.setViewport(width * scale, height * scale);

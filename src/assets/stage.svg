@@ -1,0 +1,38 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="800" height="500" viewBox="0 0 800 500">
+  <defs>
+    <radialGradient id="light" cy=".38" r=".64">
+      <stop stop-color="#464438"/><stop offset="1" stop-color="#0d0d0d"/>
+    </radialGradient>
+    <linearGradient id="wing" x2=".4" y2="1">
+      <stop stop-color="#f3dab2"/><stop offset="1" stop-color="#9d8162"/>
+    </linearGradient>
+    <linearGradient id="feather" x2=".8" y2="1">
+      <stop stop-color="#d5dac4"/><stop offset="1" stop-color="#818d78"/>
+    </linearGradient>
+    <pattern id="grid" width="32" height="32" patternUnits="userSpaceOnUse"><circle cx="16" cy="16" r="1" fill="#e8d6b4" opacity=".09"/></pattern>
+    <filter id="blur"><feGaussianBlur stdDeviation="12"/></filter>
+  </defs>
+  <path fill="url(#light)" d="M0 0h800v500H0z"/>
+  <path fill="url(#grid)" d="M0 0h800v500H0z"/>
+  <g fill="none" stroke="#d6c2a4" stroke-opacity=".23">
+    <circle cx="400" cy="250" r="158" stroke-dasharray="1 8" stroke-width="5"/>
+    <path d="M232 250a168 168 0 0 1 336 0M205 250h28m334 0h28M400 68v26m0 312v26"/>
+  </g>
+  <ellipse cx="397" cy="396" rx="116" ry="9" fill="#141613" filter="url(#blur)"/>
+  <path fill="#777f6d" d="m372 248 62-130 16 123Z"/>
+  <path fill="url(#feather)" d="m270 132 142 83 36 34-96 6Z"/>
+  <path fill="#717962" d="m270 132 82 123 29-10Z"/>
+  <path fill="#c49e74" d="m208 258 177-29 50 41Z"/>
+  <path fill="url(#wing)" d="m208 258 123-4 104 16-32 45Z"/>
+  <path fill="#82654a" d="m331 254 104 16-32 45Z"/>
+  <path fill="url(#wing)" d="m406 261 91-78-55 95-39 37Z"/>
+  <path fill="#967451" d="m403 315 94-132-55 95Z"/>
+  <path fill="url(#wing)" d="m497 183 24 3 53 46-84-36Z"/>
+  <path fill="url(#feather)" d="m422 245-146 99 75-96Z"/>
+  <path fill="#7c8670" d="m422 245-146 99 92-82Z"/>
+  <g stroke="#f6dbad" stroke-width="1.3" fill="#3c392f">
+    <path fill="none" d="m306 174 75 75-68 67m68-67 45 15 72-72 43 20"/>
+    <circle cx="306" cy="174" r="4"/><circle cx="381" cy="249" r="6"/><circle cx="313" cy="316" r="4"/>
+    <circle cx="426" cy="264" r="5"/><circle cx="498" cy="192" r="4"/><circle cx="541" cy="212" r="3"/>
+  </g>
+</svg>

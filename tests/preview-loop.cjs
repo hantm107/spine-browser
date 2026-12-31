@@ -22,7 +22,7 @@ module.exports = async function checkPreviewLoop(evaluate) {
       const idle = draws, before = time();
       document.getElementById('nextFrameBtn').click();
       await frames(4);
-      const stepped = draws === 1 && time() !== before && pause.textContent === 'Play';
+      const stepped = draws === 1 && time() !== before && pause.getAttribute('aria-label') === 'Play';
       const position = time(), previousWidth = player.canvas.width;
       draws = 0;
       player.canvas.style.width = '75%';

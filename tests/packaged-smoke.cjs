@@ -84,6 +84,17 @@ async function run(){
   const restored=await evaluate('({selected:selectedProject.id,scroll:projectList.scrollTop,search:searchInput.value})');
   assert.equal(restored.selected,browse.selected);assert.equal(restored.scroll,browse.scroll);assert.equal(restored.search,'spineboy');
   checks.push('Packaged All assets restores selection, search and scroll after visiting Favorites');
+  const located=await evaluate(`(async()=>{
+    const category=workspace.categories[0],target=allProjects.at(-1);
+    assignCategory(category.id,target,true);
+    await selectCategory(category.id);
+    projectList.querySelector('.selected .locate-project').click();
+    await new Promise(requestAnimationFrame);
+    const card=projectList.querySelector('.selected'),rect=card.getBoundingClientRect(),box=projectList.getBoundingClientRect();
+    return activeCategory()==='all' && card.dataset.id===target.id && rect.top>=box.top-1 && rect.bottom<=box.bottom+1;
+  })()`);
+  assert.equal(located,true);
+  checks.push('Packaged category pin reveals the highlighted project in All assets');
   if(process.env.SPINE_TEST_ASSET_FOLDER){
     const folder=process.env.SPINE_TEST_ASSET_FOLDER;
     await evaluate(`(async()=>{favoritesOnly.checked=false;searchInput.value='';await chooseFolder(${JSON.stringify(folder)});})()`);
