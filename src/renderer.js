@@ -386,14 +386,39 @@ function updateDetailPanel(project) {
   openSpineBtn.disabled = !project;
 }
 
-function chooseAnimationName(names, animations = []) {
+// Exports can contain timed clips that never show an image. Sample a separate
+// skeleton so the check cannot disturb playback. Works with every bundled runtime.
+function showsArtwork(player, name, runtime) {
+  const source = player.skeleton;
+  const skeleton = new runtime.Skeleton(source.data);
+  if (source.skin) skeleton.setSkin(source.skin);
+  const state = new runtime.AnimationState(player.animationState.data);
+  state.setAnimation(0, name, true);
+  const track = state.getCurrent?.(0) || state.getTrack?.(0) || state.tracks[0];
+  const samples = 20;
+  for (let i = 0; i < samples; i++) {
+    track['trackTime' in track ? 'trackTime' : 'time'] = track.animation.duration * (i + 0.5) / samples;
+    if (skeleton.setupPose) skeleton.setupPose();
+    else skeleton.setToSetupPose();
+    state.apply(skeleton);
+    const visible = skeleton.slots.some(slot => {
+      const pose = slot.pose || slot, attachment = pose.attachment;
+      // Clipping, paths, points and bounding boxes have no texture coordinates.
+      return attachment && (attachment.uvs || attachment.regionUVs || attachment.region || attachment.sequence)
+        && (pose.color?.a ?? pose.a ?? 1) > 0 && (attachment.color?.a ?? attachment.a ?? 1) > 0;
+    });
+    if (visible) return true;
+  }
+  return false;
+}
+
+function chooseAnimationName(names, animations = [], player = null, runtime = null) {
   const animated = new Set(animations.filter(animation=>animation.duration>0).map(animation=>animation.name));
   if(animated.size)names=names.filter(name=>animated.has(name));
-  for (const preferred of ['idle', 'run', 'walk', 'attack', 'jump', 'dance', 'skill', 'hit']) {
-    const match = names.find(name => name.toLowerCase() === preferred);
-    if (match) return match;
-  }
-  return names[0] || null;
+  const preferred = ['idle', 'run', 'walk', 'attack', 'jump', 'dance', 'skill', 'hit']
+    .map(key => names.find(name => name.toLowerCase() === key)).filter(Boolean);
+  const candidates = [...new Set([...preferred, ...names])];
+  return (player && candidates.find(name => showsArtwork(player, name, runtime))) || candidates[0] || null;
 }
 
 async function setupPreview(project) {
@@ -431,7 +456,7 @@ async function setupPreview(project) {
     let playerOptions;
     const success = (player, name) => {
       if (!current()) return;
-      let animation = name || chooseAnimationName(player.skeleton.data.animations.map(a => a.name),player.skeleton.data.animations);
+      let animation = name || chooseAnimationName(player.skeleton.data.animations.map(a => a.name),player.skeleton.data.animations,player,runtime);
       if (version.kind === 'player' && animation) {
         playerOptions.animation = animation;
         player.setAnimation(animation, true);

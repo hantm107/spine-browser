@@ -148,6 +148,7 @@ async function run() {
         await evaluate('chooseFolder()');
       } else await evaluate(`selectProject(${project(path.join(source, 'spineboy-pro.skel'))})`);
       await until("!!activePlayer?.skeleton && (()=>{const track=activePlayer.animationState.getCurrent?.(0)||activePlayer.animationState.getTrack?.(0);return (track?.trackTime??track?.time)>0.1})()");
+      await check(`${series} ${extension} default clip is recognized as showing artwork`, `SpineRuntimeLoader.load('${series}').then(runtime=>showsArtwork(activePlayer,(activePlayer.animationState.getCurrent?.(0)||activePlayer.animationState.getTrack?.(0)).animation.name,runtime))`, r => assert.equal(r, true));
       if (extension === 'skel' && ['3.8','4.2'].includes(series)) {
         await require('./preview-loop.cjs')(evaluate);
         checks.push({name:series+' suspends idle rendering, redraws on step and resize, and resumes after hiding'});
@@ -206,6 +207,31 @@ async function run() {
   await until('!!activePlayer?.skeleton && playbackControls.currentTime()>0.1');
   await check('3.8.75 binary loads without changing its version and reports best effort','({version:activePlayer.skeleton.data.version,note:previewText.textContent,finite:activePlayer.skeleton.bones.every(b=>Number.isFinite(b.worldX)&&Number.isFinite(b.worldY))})',r=>{assert.equal(r.version,'3.8.75');assert.match(r.note,/best-effort/);assert.equal(r.finite,true);});
 
+  // Same-length UTF-8 replacements keep the binary layout: 3-byte and 2-byte characters.
+  const unicodeBinary=Buffer.from(binary3875);
+  for(const [from,to] of [['gun','枪'],['run','跑'],['aim','éa']]){
+    const text=Buffer.from('\x04'+from);let found=0;
+    for(let at=unicodeBinary.indexOf(text);at>=0;at=unicodeBinary.indexOf(text,at+1)){Buffer.from(to).copy(unicodeBinary,at+1);found++;}
+    assert.ok(found,'The fixture must contain '+from);
+  }
+  const unicodeFile=path.join(fixtures,'unicode38','spineboy-pro.skel');fs.mkdirSync(path.dirname(unicodeFile));
+  fs.writeFileSync(unicodeFile,unicodeBinary);
+  fs.writeFileSync(unicodeFile.replace('.skel','.atlas'),fs.readFileSync(path.join(root,'tests/fixtures/3.8/spineboy-pro.atlas'),'utf8').replace(/^gun(\r?)$/m,'枪$1'));
+  fs.copyFileSync(path.join(root,'tests/fixtures/3.8/spineboy.png'),path.join(path.dirname(unicodeFile),'spineboy.png'));
+  await evaluate(`selectProject(${project(unicodeFile)})`);
+  await until('!/Loading/.test(previewText.textContent)');
+  await check('3.8 binary with non-English names matches its atlas and lists its animations','({title:previewTitle.textContent,names:activePlayer?.skeleton.data.animations.map(a=>a.name)})',r=>{assert.notEqual(r.title,'Preview failed');assert.ok(r.names.includes('跑')&&r.names.includes('éa'));});
+  for (const version of ['3.8.99','4.2.43','4.3.13']) {
+    const move={root:{translate:[{},{time:1,x:10}]}};
+    const file=make('empty-clip-'+version,{skeleton:{spine:version},bones:[{name:'root'}],slots:[{name:'s',bone:'root'}],
+      skins:[{name:'default',attachments:{s:{gun:{width:50,height:50}}}}],
+      animations:{idle:{bones:move},run:{bones:move,slots:{s:{attachment:[{name:'gun'}],[version[0]==='3'?'color':'rgba']:[{color:'ffffff00'}]}}},action:{bones:move,slots:{s:{attachment:[{time:0.4,name:'gun'},{time:0.6,name:null}]}}}}},
+      fs.readFileSync(path.join(root,'tests/fixtures/3.8/spineboy-pro.atlas'),'utf8'));
+    fs.copyFileSync(path.join(root,'tests/fixtures/3.8/spineboy.png'),path.join(path.dirname(file),'spineboy.png'));
+    await evaluate(`selectProject(${project(file)})`);
+    await until('!/Loading/.test(previewText.textContent)');
+    await check(`${version} opens the first clip that shows artwork, not an empty or transparent one`,'({playing:previewText.textContent,pressed:[...document.querySelectorAll(".animation-buttons [aria-pressed=true]")].map(b=>b.title)})',r=>{assert.match(r.playing,/^Playing: action /);assert.deepEqual(r.pressed,['action']);});
+  }
   json3875.skeleton.spine='3.8-from-4.0-from-4.1.24';
   fs.writeFileSync(legacyJsonFile,JSON.stringify(json3875));
   await evaluate(`selectProject(${project(legacyJsonFile)})`);

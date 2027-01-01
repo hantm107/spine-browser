@@ -4895,7 +4895,8 @@ var spine;
 			var chars = "";
 			var charCount = 0;
 			for (var i = 0; i < byteCount;) {
-				var b = this.readByte();
+				// Local fix, as in the official 4.x readers: a signed byte never matches the UTF-8 cases.
+				var b = this.buffer.getUint8(this.index++);
 				switch (b >> 4) {
 					case 12:
 					case 13:
