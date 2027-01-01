@@ -10,6 +10,7 @@ const {binaryHeaderVersion}=require('./project-assets');
 
 const exportSettings = {class:'export-json',extension:'.json',format:'JSON',prettyPrint:true,nonessential:true,cleanUp:false,packAtlas:null,packSource:'attachments',packTarget:'single',warnings:true,version:null,all:true,output:'',id:-1,input:'',open:false};
 const packSettings = {rotation:false,stripWhitespaceX:false,stripWhitespaceY:false,combineSubdirectories:true,flattenPaths:false,useIndexes:false,premultiplyAlpha:false,maxWidth:4096,maxHeight:4096,paddingX:2,paddingY:2,duplicatePadding:true,filterMin:'Linear',filterMag:'Linear'};
+const {createSessionCache,projectFingerprint}=require('./import-session-cache');
 const readJson = async p => JSON.parse((await fs.readFile(p,'utf8')).replace(/^\uFEFF/,''));
 const exists = async p => fs.access(p).then(() => true, () => false);
 const within = (base, file) => { const rel = path.relative(base,file); return rel === '' || (!rel.startsWith('..' + path.sep) && rel !== '..' && !path.isAbsolute(rel)); };
@@ -30,6 +31,7 @@ async function imageFile(base, name) {
   }
   throw Error(`Missing image: ${name} in ${base}`);
 }
+const imageReferences = data => new Set(skinsOf(data).flatMap(skin=>Object.values(skin.attachments||{}).flatMap(values=>Object.entries(values).flatMap(([key,a])=>imagePaths(key,a)))));
 async function validateImagesRoot(folder) {
   const root = path.join(folder,'images');
   if (!(await fs.stat(root).catch(() => null))?.isDirectory()) throw Error('A project must have an images folder beside its .spine file.');
@@ -157,8 +159,8 @@ async function publishToMainFolder({mainFolder,mainProject,group,projectFile,fil
     throw error;
   }
 }
-function createImportService({root, cliPath='C:\\Program Files\\Spine\\Spine.com', onProgress=()=>{}}) {
-  const sessions = new Map(), plans = new Map(); let queue = Promise.resolve(), pending = 0;
+function createImportService({root, cacheRoot=null, cliPath='C:\\Program Files\\Spine\\Spine.com', onProgress=()=>{}, run=runSpine}) {
+  const sessions = new Map(), plans = new Map(), sessionCache = createSessionCache({root:cacheRoot,imageFile,imageReferences,settings:[exportSettings,packSettings]}); let queue = Promise.resolve(), pending = 0;
   function serial(fn) {
     pending++;
     const next=queue.then(fn).finally(()=>{pending--;});
@@ -171,10 +173,12 @@ function createImportService({root, cliPath='C:\\Program Files\\Spine\\Spine.com
     await fs.writeFile(file,JSON.stringify(exportSettings)); return file;
   }
   async function sourceFingerprint(s) {
-    const stat = await fs.stat(s.project);
-    return `${stat.size}:${stat.mtimeMs}`;
+    return projectFingerprint(s.project);
   }
   const get = id => { const s=sessions.get(id); if(!s)throw Error('Reopen the project; its import session has expired.'); return s; };
+  function describe(s) {
+    return {id:s.id,project:s.project,folder:s.folder,version:s.version,skeletons:s.skeletons.map(k=>({name:k.name,animations:Object.keys(k.data.animations||{}),bones:k.data.bones.length,skins:skinsOf(k.data).map(skin=>skin.name)})),warnings:[...s.warnings]};
+  }
   async function inspect(project, settings={}, savedVersion=null) {
     if (typeof project!=='string' || !path.isAbsolute(project)) throw Error('Choose an absolute project path.');
     const folder=(await fs.stat(project)).isDirectory()?project:path.dirname(project);
@@ -185,23 +189,33 @@ function createImportService({root, cliPath='C:\\Program Files\\Spine\\Spine.com
       project=path.join(folder,projects[0]);
     }
     const cli=settings.cliPath||cliPath;
+    const saved=await sessionCache.reopen(project,sessions);
+    if(saved){
+      progress('Opening the saved preview…');
+      Object.assign(saved,{project,folder,images,cli});sessions.set(saved.id,saved);
+      return describe(saved);
+    }
+    const started=Date.now(), before=await sourceFingerprint({project});
     progress('Inspecting the saved Spine project…');
-    const info=savedVersion?'':await runSpine(cli,[...(settings.editorVersion?['-u',settings.editorVersion]:[]),'-i',project]);
+    const info=savedVersion?'':await run(cli,[...(settings.editorVersion?['-u',settings.editorVersion]:[]),'-i',project]);
     const version=savedVersion||info.match(/Spine version:\s*([\d.]+)/)?.[1];
     if(!version)throw Error('Spine did not report a saved project version.');
     const id=randomUUID(), dir=path.join(root,id), exported=path.join(dir,'original');
     await fs.mkdir(exported,{recursive:true});
     progress(`Reading project skeletons with Spine ${version}…`);
-    const exportLog=await runSpine(cli,['-u',version,'-i',project,'-o',exported,'-e',await config(dir)]);
+    const exportLog=await run(cli,['-u',version,'-i',project,'-o',exported,'-e',await config(dir)]);
     const skeletons=[];
     for(const file of (await fs.readdir(exported)).filter(n=>/\.json$/i.test(n))) {
       const data=await readJson(path.join(exported,file)); if(!Array.isArray(data.bones))continue;
       skeletons.push({name:path.basename(file,'.json'),data,file:path.join(exported,file)});
     }
     if(!skeletons.length)throw Error('The saved project did not export any skeletons.');
-    const session={id,project,folder,images,version,dir,skeletons,cli,conversion:new Map(),preview:new Map()};
+    const warnings=exportLog.split('\n').filter(l=>/^WARNING:|Images path not found/.test(l)&&!l.includes('Welcome data download'));
+    const session={id,project,folder,images,version,dir,skeletons,cli,warnings,conversion:new Map(),preview:new Map()};
     session.fingerprint=await sourceFingerprint(session); sessions.set(id,session);
-    return {id,project,folder,version,skeletons:skeletons.map(s=>({name:s.name,animations:Object.keys(s.data.animations||{}),bones:s.data.bones.length,skins:skinsOf(s.data).map(k=>k.name)})),warnings:exportLog.split('\n').filter(l=>/^WARNING:|Images path not found/.test(l)&&!l.includes('Welcome data download'))};
+    // A project saved during its own export cannot be matched to the result.
+    if(session.fingerprint===before)await sessionCache.add(session,started);
+    return describe(session);
   }
   async function reconstruct(file, settings={}) {
     if(!path.isAbsolute(file)||!/\.(json|skel)$/i.test(file))throw Error('Choose a JSON or binary skeleton export.');
@@ -214,7 +228,7 @@ function createImportService({root, cliPath='C:\\Program Files\\Spine\\Spine.com
     if(compareVersions(recovered.version,'3.6.0')<0)repairs.push(`Legacy ${recovered.version} data reconstructed through Spine ${version}; no 2.x editor is launched.`);
     const project=path.join(dir,safeName(path.basename(file,path.extname(file)))+'.spine');
     progress(`Reconstructing a working project with Spine ${version}…`);
-    await runSpine(settings.cliPath||cliPath,['-u',version,'-i',input,'-o',project,'-r',path.basename(project,'.spine')]);
+    await run(settings.cliPath||cliPath,['-u',version,'-i',input,'-o',project,'-r',path.basename(project,'.spine')]);
     if(!await exists(project))throw Error('Spine did not create the working project. Check that the selected editor supports command-line import.');
     await fs.writeFile(path.join(dir,'RECOVERY.txt'),'Reconstructed from '+file+'\nThe original files were not changed. Exported data may omit editor-only information.\n'+repairs.join('\n'));
     // Older editors open their GUI for an input-only invocation. We know the
@@ -227,7 +241,7 @@ function createImportService({root, cliPath='C:\\Program Files\\Spine\\Spine.com
     if(session.conversion.has(version))return session.conversion.get(version);
     const dir=path.join(session.dir,'converted-'+safeName(version)); await fs.mkdir(dir,{recursive:true});
     progress(`Upgrading the Import project with Spine ${version}…`);
-    await runSpine(session.cli,['-u',version,'-i',session.project,'-o',dir,'-e',await config(session.dir)]);
+    await run(session.cli,['-u',version,'-i',session.project,'-o',dir,'-e',await config(session.dir)]);
     const list=[];
     for(const file of (await fs.readdir(dir)).filter(n=>/\.json$/i.test(n))) { const data=await readJson(path.join(dir,file)); if(data.bones)list.push({name:path.basename(file,'.json'),file:path.join(dir,file),data}); }
     session.conversion.set(version,list); return list;
@@ -236,14 +250,14 @@ function createImportService({root, cliPath='C:\\Program Files\\Spine\\Spine.com
     const s=get(id), skeleton=s.skeletons.find(x=>x.name===skeletonName); if(!skeleton)throw Error('Choose a skeleton.');
     if(s.preview.has(skeletonName))return s.preview.get(skeletonName);
     const dir=path.join(s.dir,'preview-'+safeName(skeletonName)), img=path.join(dir,'images'); await fs.mkdir(img,{recursive:true});
-    const refs=new Set(skinsOf(skeleton.data).flatMap(sk=>Object.values(sk.attachments||{}).flatMap(values=>Object.entries(values).flatMap(([key,a])=>imagePaths(key,a)))));
+    const refs=imageReferences(skeleton.data);
     for(const name of refs) { const src=await imageFile(s.images,name), dst=resource(img,name+path.extname(src)); await fs.mkdir(path.dirname(dst),{recursive:true}); await fs.copyFile(src,dst); }
     const json=path.join(dir,'preview.json'), settings=path.join(dir,'pack.json');
     await fs.writeFile(json,JSON.stringify(skeleton.data)); await fs.writeFile(settings,JSON.stringify(packSettings));
     progress('Preparing the project preview…');
-    if(refs.size)await runSpine(s.cli,['-u',s.version,'-i',img,'-o',dir,'-n','preview','-p',settings]);
+    if(refs.size)await run(s.cli,['-u',s.version,'-i',img,'-o',dir,'-n','preview','-p',settings]);
     else await fs.writeFile(path.join(dir,'preview.atlas'),'');
-    const result={skeletonPath:json,atlasPath:path.join(dir,'preview.atlas'),version:s.version}; s.preview.set(skeletonName,result); return result;
+    const result={skeletonPath:json,atlasPath:path.join(dir,'preview.atlas'),version:s.version}; s.preview.set(skeletonName,result); await sessionCache.addPreview(s,skeletonName); return result;
   }
   async function plan(options) {
     const main=get(options.mainId), source=get(options.importId);
@@ -311,12 +325,12 @@ function createImportService({root, cliPath='C:\\Program Files\\Spine\\Spine.com
       const project=path.join(dir,'Merged.spine');
       progress('Saving the merged native Spine project…');
       const args=['-u',p.main.version]; for(const sk of inputs)args.push('-i',sk.file,'-o',project,'-r',sk.name);
-      await runSpine(p.main.cli,args);
+      await run(p.main.cli,args);
       // JSON images paths were relative to data/, but .spine is one level up.
       // Import uses the JSON's directory to resolve this path; a fresh export
       // verifies the saved project rather than assuming the CLI succeeded.
       const verify=path.join(dir,'verification'); await fs.mkdir(verify);
-      await runSpine(p.main.cli,['-u',p.main.version,'-i',project,'-o',verify,'-e',await config(p.main.dir)]);
+      await run(p.main.cli,['-u',p.main.version,'-i',project,'-o',verify,'-e',await config(p.main.dir)]);
       const selected=await readJson(path.join(verify,safeName(p.options.mainSkeleton)+'.json'));
       if(!selected.bones.some(b=>b.name===p.merged.group)||!p.merged.animationNames.every(name=>ownAnimation(selected,name)))throw Error('Saved project verification failed.');
       const boneVerification=verifySavedBones(p.merged.data,selected,p.merged.groups);
@@ -354,7 +368,7 @@ function createImportService({root, cliPath='C:\\Program Files\\Spine\\Spine.com
     const json=path.join(dir,'merged.json'), settings=path.join(dir,'pack.json');
     await fs.writeFile(json,JSON.stringify(p.merged.data)); await fs.writeFile(settings,JSON.stringify(packSettings));
     progress('Packing images for the combined preview…');
-    await runSpine(p.main.cli,['-u',p.main.version,'-i',images,'-o',dir,'-n','merged','-p',settings]);
+    await run(p.main.cli,['-u',p.main.version,'-i',images,'-o',dir,'-n','merged','-p',settings]);
     p.preview={skeletonPath:json,atlasPath:path.join(dir,'merged.atlas'),version:p.main.version,animation:p.merged.animationName,animations:p.merged.animationNames}; return p.preview;
   }
   return {isBusy:()=>pending>0, sourceProjects:()=>Array.from(sessions.values(), s=>s.project),

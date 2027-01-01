@@ -3,6 +3,7 @@ const assert=require('node:assert/strict');
 const fs=require('node:fs/promises');
 const path=require('node:path');
 const os=require('node:os');
+const {randomUUID}=require('node:crypto');
 const {resource,imageFile,normalizeExport,publishToMainFolder,freshImageSubfolder,binaryHeaderVersion,recoveryInput,recoveryEditorVersion}=require('../src/import-service');
 
 test('legacy recovery uses the preview decoder and a supported editor without changing source metadata',async()=>{
@@ -111,4 +112,58 @@ test('a subfolder created after review cannot receive appended assets',async t=>
   const f=await appendFixture(t);await fs.mkdir(path.join(f.main,'images','Fx'));
   await assert.rejects(publishToMainFolder({mainFolder:f.main,mainProject:f.project,group:'Fx',projectFile:f.staged,files:[{from:f.asset,to:'images/Fx/new.png'}],manifest:{},imageSubfolder:'Fx'}),/subfolder now exists/);
   await assert.rejects(fs.access(path.join(f.main,'images','Fx','new.png')));assert.equal(await fs.readFile(f.project,'utf8'),'original project');
+});
+
+// Stands in for the Spine editor: counts runs and writes the files it would.
+async function cacheFixture(t){
+  const root=await fs.mkdtemp(path.join(os.tmpdir(),'spine-session-cache-'));t.after(()=>fs.rm(root,{recursive:true,force:true,maxRetries:5,retryDelay:100}));
+  const folder=path.join(root,'main'),images=path.join(folder,'images'),project=path.join(folder,'Main.spine'),cacheRoot=path.join(root,'import-workspace'),runs=[];
+  await fs.mkdir(images,{recursive:true});await fs.writeFile(project,'project');await fs.writeFile(path.join(images,'art.png'),'pixels');
+  const past=new Date(Date.now()-60000);await fs.utimes(path.join(images,'art.png'),past,past);
+  const hooks={};
+  const run=async(_cli,args)=>{
+    const output=args[args.indexOf('-o')+1];
+    if(args.includes('-e')){
+      runs.push('export');await hooks.export?.();
+      await fs.writeFile(path.join(output,'rig.json'),JSON.stringify({skeleton:{spine:'4.2.43'},bones:[{name:'root'}],slots:[{name:'s',bone:'root'}],skins:[{name:'default',attachments:{s:{art:{width:1,height:1},later:{width:1,height:1}}}}],animations:{idle:{}}}));
+      return 'WARNING: later.png is missing';
+    }
+    if(args.includes('-p')){runs.push('pack');await fs.writeFile(path.join(output,'preview.atlas'),'atlas');await fs.writeFile(path.join(output,'preview.png'),'page');return '';}
+    runs.push('info');return 'Spine version: 4.2.43';
+  };
+  await fs.writeFile(path.join(images,'later.png'),'pixels');await fs.utimes(path.join(images,'later.png'),past,past);
+  const {createImportService}=require('../src/import-service');
+  const start=()=>createImportService({root:path.join(cacheRoot,randomUUID()),cacheRoot,run});
+  const open=async(service,settings)=>{runs.length=0;const info=await service.inspect(project,settings),preview=await service.preview(info.id,'rig');return {info,preview,runs:[...runs]};};
+  return {folder,images,project,cacheRoot,hooks,start,open};
+}
+const full=['info','export','pack'];
+test('an unchanged project reopens its earlier preview without running Spine, also after a restart',async t=>{
+  const f=await cacheFixture(t),service=f.start(),first=await f.open(service);
+  assert.deepEqual(first.runs,full);
+  const again=await f.open(service);assert.deepEqual(again,{...first,runs:[]});
+  const restarted=await f.open(f.start());assert.deepEqual(restarted,{...first,runs:[]});
+  assert.equal(await fs.readFile(restarted.preview.atlasPath,'utf8'),'atlas');
+  // Saving an import into Main adds images and projects that it does not use.
+  await fs.mkdir(path.join(f.images,'ImportedMain'));await fs.writeFile(path.join(f.images,'ImportedMain','new.png'),'new');await fs.writeFile(path.join(f.folder,'Main-Fx.spine'),'output');
+  assert.deepEqual((await f.open(f.start())).runs,[]);
+});
+test('changed projects, used images and damaged or missing previews are built again',async t=>{
+  const f=await cacheFixture(t),first=await f.open(f.start());
+  await fs.writeFile(f.project,'edited project');const edited=await f.open(f.start());
+  assert.deepEqual(edited.runs,full);assert.notEqual(edited.info.id,first.info.id);
+  const old=new Date(Date.now()-30000),art=path.join(f.images,'art.png');
+  await fs.writeFile(art,'PIXELS');await fs.utimes(art,old,old);const service=f.start(),redrawn=await f.open(service);
+  assert.deepEqual(redrawn.runs,full);
+  await fs.writeFile(redrawn.preview.atlasPath,'cut');assert.deepEqual((await f.open(service)).runs,['pack']);
+  assert.deepEqual((await f.open(f.start())).runs,[]);
+  await fs.rm(f.cacheRoot,{recursive:true});assert.deepEqual((await f.open(service)).runs,full);
+  await fs.unlink(path.join(f.images,'later.png'));await assert.rejects(f.open(f.start()),/Missing image/);
+});
+test('a project or image saved while Spine is exporting is not remembered',async t=>{
+  const f=await cacheFixture(t);
+  f.hooks.export=()=>fs.writeFile(f.project,'saved during export');await f.open(f.start());
+  f.hooks.export=()=>fs.writeFile(path.join(f.images,'art.png'),'drawn during export');
+  assert.deepEqual((await f.open(f.start())).runs,full);
+  f.hooks.export=null;assert.deepEqual((await f.open(f.start())).runs,full);
 });

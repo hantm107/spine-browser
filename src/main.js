@@ -87,7 +87,7 @@ app.whenReady().then(() => {
   const isImportOpen=()=>!!importWindow&&!importWindow.isDestroyed();
   databaseBackup=registerDatabaseBackup({ipcMain,dialog,BrowserWindow,appendList,userData,appVersion:version,
     isImportOpen,isCleaning:()=>cleanup?.isBusy()});
-  importService=createImportService({root:activeSession,onProgress:message=>{
+  importService=createImportService({root:activeSession,cacheRoot:path.join(userData,'import-workspace'),onProgress:message=>{
     if(importWindow&&!importWindow.isDestroyed())importWindow.webContents.send('import-progress',message);
   }});
   cleanup=createCleanupMenuAction({userData,activeSession,appendList,importService,isImportOpen,

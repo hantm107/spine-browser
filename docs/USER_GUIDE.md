@@ -72,6 +72,8 @@ Each input must have a `.spine` file and an `images/` folder beside it, in separ
 
 Legacy 2.x exports are reconstructed through Spine 3.8, which supports command-line import, then upgraded by Main when needed. Standard legacy binaries use the same decoder as library previews. Custom binary headers use a matching JSON export when present; unknown headers are never interpreted as editor version numbers. Source version metadata is retained, and attachment hide keys remain hidden. Spine 3.8.99 is requested when no 3.8 patch is installed.
 
+Opening the same project again loads its earlier preview right away, including after restarting the app. The app builds a new preview when the `.spine` file or any image it uses has changed. **Clear obsolete import sessions…** also removes old saved previews; they are rebuilt the next time you open the project.
+
 Main uses copper and Import uses sage. The two preview panes stay aligned when paths wrap. **Auto fit** follows the current visible pose during playback and scrubbing, excluding transparent effect attachments. It expands immediately for newly visible effects and eases into smaller poses. **Fit animation** switches to a fixed view of the full selected animation; turn **Auto fit** back on to follow the current pose. Click a preview to pause or resume; drag left or right to scrub and remain paused. The timeline slider is also available.
 
 The importer reads fresh JSON from the saved projects, with nonessential data enabled. Main must use the same Spine version or a later version than Import. Earlier projects are converted by the Main editor in a working copy; version strings are never changed to bypass format compatibility. The matching editor versions must be available through the Spine launcher.

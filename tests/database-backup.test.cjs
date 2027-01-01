@@ -28,6 +28,8 @@ test('cleanup protects whole sessions for saved, live, related, missing and back
   const root=await scratch(t);
   const items=await Promise.all(Array.from({length:10},()=>session(root)));
   const [active,append,favorite,category,recent,location,related,recovery,source,obsolete]=items;
+  // Saved previews describe their own session and are still disposable.
+  await fs.writeFile(path.join(obsolete.work,'session.json'),'{}');
   const backup=fixtureBackup();
   backup.data.appendList=[record(path.join(recovery.work,'old.spine'))];
   await writeBackup(path.join(root,'library-backups','before-restore-test.json'),backup);
@@ -38,7 +40,7 @@ test('cleanup protects whole sessions for saved, live, related, missing and back
   const plan=await scanSessions(root,keep,Date.now()+DAY);
   assert.equal(plan.skipped,9);
   assert.deepEqual(plan.candidates.map(c=>c.name),[obsolete.name]);
-  assert.equal(plan.candidates[0].bytes,2);
+  assert.equal(plan.candidates[0].bytes,4);
   if(process.platform==='win32')assert.ok((await references(root,[append.file.toUpperCase().replace(/\\/g,'/')])).has(append.name));
   await fs.writeFile(path.join(root,'library-backups','before-restore-damaged.json'),'{');
   await assert.rejects(references(root,[]));

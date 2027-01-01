@@ -91,7 +91,7 @@ async function inspectSession(root, name, cutoff) {
         if (!await visit(path.join(dir,file), [...parts,file], recoveredAt)) return false;
       } else {
         if (!stat.isFile() || !parts.length || /\.import-report\.json$/i.test(file)) return false;
-        if (inspection && file !== 'export-settings.json') return false;
+        if (inspection && file !== 'export-settings.json' && file !== 'session.json') return false;
         if (inspection || (workingCopy && file === 'RECOVERY.txt')) recognized = true;
         if (recoveredAt && stat.mtimeNs > recoveredAt) return false;
         if (workingCopy && !/^(RECOVERY\.txt|recovered-input\.json|.+\.spine)$/i.test(file)) return false;
